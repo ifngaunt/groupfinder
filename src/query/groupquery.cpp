@@ -44,7 +44,7 @@ bool clientMatches(const QVector<quint64>& clientGroups, const QVector<QVector<q
     return true;
 }
 
-QStringList splitQueryTokens(const QString& query)
+QStringList splitQueryTokens(const QString& query, QVector<bool>* quoted)
 {
     QStringList out;
     int i = 0;
@@ -55,7 +55,8 @@ QStringList splitQueryTokens(const QString& query)
         if (i >= n)
             break;
         QString tok;
-        if (query.at(i) == QLatin1Char('"')) {
+        const bool isQuoted = query.at(i) == QLatin1Char('"');
+        if (isQuoted) {
             ++i;
             while (i < n && query.at(i) != QLatin1Char('"'))
                 tok += query.at(i++);
@@ -65,8 +66,11 @@ QStringList splitQueryTokens(const QString& query)
             while (i < n && query.at(i) != QLatin1Char(' '))
                 tok += query.at(i++);
         }
-        if (!tok.isEmpty())
+        if (!tok.isEmpty()) {
             out << tok;
+            if (quoted)
+                quoted->append(isQuoted);
+        }
     }
     return out;
 }
@@ -91,9 +95,14 @@ QVector<int> resolveQuery(const QString& query, const QVector<GroupInfo>& groups
         if (!out.contains(idx))
             out.append(idx);
     };
-    for (const QString& tok : splitQueryTokens(query)) {
+    QVector<bool> quoted;
+    const QStringList tokens = splitQueryTokens(query, &quoted);
+    for (int t = 0; t < tokens.size(); ++t) {
+        const QString& tok = tokens[t];
         bool isNumber = false;
         const quint64 id = tok.toULongLong(&isNumber);
+        if (quoted[t] && std::any_of(groups.begin(), groups.end(), [&](const GroupInfo& g) { return g.name == tok; }))
+            isNumber = false;  // a quoted number is a name first
         QVector<int> hits;
         if (isNumber && id > 0) {
             for (int i = 0; i < groups.size(); ++i)

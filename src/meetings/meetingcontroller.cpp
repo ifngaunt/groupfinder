@@ -17,7 +17,7 @@ namespace gf {
 
 namespace {
 constexpr qint64 kCancelWindowSecs = 600;
-const QString    kTag              = QStringLiteral("[Meetings] ");
+const QString    kTag              = QString::fromUtf8("[Meetings] ");
 } // namespace
 
 MeetingController::MeetingController(QString iniPath, QString soundPath, QObject* parent)
@@ -151,7 +151,7 @@ void MeetingController::joinNextNow()
         }
     }
     if (!best) {
-        ts3::print(ts3::currentServer(), kTag + QStringLiteral("No upcoming meetings."));
+        ts3::print(ts3::currentServer(), kTag + QString::fromUtf8("No upcoming meetings."));
         return;
     }
     const Meeting copy = *best;
@@ -174,8 +174,8 @@ void MeetingController::cancelPending()
         }
     }
     ts3::print(ts3::currentServer(),
-               kTag + (skipped.isEmpty() ? QStringLiteral("No meeting move is pending.")
-                                         : QStringLiteral("Not moving you for: %1 (this time only).").arg(skipped.join(QStringLiteral(", ")))));
+               kTag + (skipped.isEmpty() ? QString::fromUtf8("No meeting move is pending.")
+                                         : QString::fromUtf8("Not moving you for: %1 (this time only).").arg(skipped.join(QString::fromUtf8(", ")))));
 }
 
 void MeetingController::execute(const Meeting& m)
@@ -187,14 +187,14 @@ void MeetingController::execute(const Meeting& m)
     const quint64 cur = ts3::currentServer();
     for (const QString& pendingId : m_pendingConnect)
         if (pendingId == m.id) {
-            ts3::print(cur, kTag + QStringLiteral("Already connecting to %1 for '%2'.").arg(m.serverName, m.name));
+            ts3::print(cur, kTag + QString::fromUtf8("Already connecting to %1 for '%2'.").arg(m.serverName, m.name));
             return;
         }
-    ts3::print(cur, kTag + QStringLiteral("Connecting to %1 (%2:%3) for '%4'…").arg(m.serverName, m.host).arg(m.port).arg(m.name));
+    ts3::print(cur, kTag + QString::fromUtf8("Connecting to %1 (%2:%3) for '%4'…").arg(m.serverName, m.host).arg(m.port).arg(m.name));
     if (const quint64 schid = ts3::connectNewTab(m))
         m_pendingConnect[schid] = m.id;
     else
-        ts3::print(cur, kTag + QStringLiteral("Could not open a connection to %1.").arg(m.serverName));
+        ts3::print(cur, kTag + QString::fromUtf8("Could not open a connection to %1.").arg(m.serverName));
 }
 
 void MeetingController::moveInto(quint64 schid, const Meeting& m, bool afterConnect)
@@ -202,24 +202,24 @@ void MeetingController::moveInto(quint64 schid, const Meeting& m, bool afterConn
     const QString chanName = channelDisplayName(m);
     const quint64 chan     = ts3::resolveChannel(schid, m.channelPath, m.channelId);
     if (!chan) {
-        ts3::print(schid, kTag + QStringLiteral("Channel '%1' for '%2' not found on this server.").arg(m.channelPath, m.name));
+        ts3::print(schid, kTag + QString::fromUtf8("Channel '%1' for '%2' not found on this server.").arg(m.channelPath, m.name));
         return;
     }
     if (ts3::ownChannel(schid) == chan) {
-        ts3::print(schid, kTag + (afterConnect ? QStringLiteral("Joined %1 for '%2'.") : QStringLiteral("You're already in %1 for '%2'."))
+        ts3::print(schid, kTag + (afterConnect ? QString::fromUtf8("Joined %1 for '%2'.") : QString::fromUtf8("You're already in %1 for '%2'."))
                                      .arg(chanName, m.name));
         return;
     }
     QByteArray rc;
     if (!ts3::moveSelf(schid, chan, m.channelPassword, &rc)) {
-        ts3::print(schid, kTag + QStringLiteral("Could not move you to %1.").arg(chanName));
+        ts3::print(schid, kTag + QString::fromUtf8("Could not move you to %1.").arg(chanName));
         return;
     }
     if (!rc.isEmpty()) {
         QMutexLocker lock(&m_rcMutex);
         m_returnCodes.insert(rc, chanName);
     }
-    ts3::print(schid, kTag + QStringLiteral("Moving you to %1 for '%2'.").arg(chanName, m.name));
+    ts3::print(schid, kTag + QString::fromUtf8("Moving you to %1 for '%2'.").arg(chanName, m.name));
 }
 
 void MeetingController::onConnectStatus(quint64 schid, int status)
@@ -247,7 +247,7 @@ bool MeetingController::onServerError(quint64 schid, const QString& message, uns
         chanName = m_returnCodes.take(returnCode);
     }
     if (error != ERROR_ok)
-        ts3::print(schid, kTag + QStringLiteral("Could not move you to %1: %2").arg(chanName, message));
+        ts3::print(schid, kTag + QString::fromUtf8("Could not move you to %1: %2").arg(chanName, message));
     return true;
 }
 
@@ -283,7 +283,7 @@ Meeting MeetingController::newMeetingFor(quint64 schid, quint64 channelId) const
         if (c.id == channelId)
             m.channelPath = c.path;
     m.channelPassword = ts3::channelPassword(schid, channelId);
-    m.name            = QStringLiteral("Meeting in %1").arg(channelDisplayName(m));
+    m.name            = QString::fromUtf8("Meeting in %1").arg(channelDisplayName(m));
 
     QDateTime nextHour = QDateTime::currentDateTime().addSecs(3600);  // default: next full hour, weekly
     nextHour.setTime(QTime(nextHour.time().hour(), 0));
@@ -323,9 +323,9 @@ void MeetingController::addMeetingFromCurrentTab()
         schid = tabs.isEmpty() ? 0 : tabs.first().schid;
     }
     if (!schid) {
-        auto* box = new QMessageBox(QMessageBox::Information, QStringLiteral("Add meeting"),
-                                    QStringLiteral("Connect to the meeting's server first — then right-click a channel and choose "
-                                                   "<b>Add meeting here…</b>, or click <b>Add…</b> again."),
+        auto* box = new QMessageBox(QMessageBox::Information, QString::fromUtf8("Add meeting"),
+                                    QString::fromUtf8("Connect to the meeting's server first — then right-click a channel and choose "
+                                                      "<b>Add meeting here…</b>, or click <b>Add…</b> again."),
                                     QMessageBox::Ok, m_window ? m_window.data() : gf::dialogParent());
         box->setAttribute(Qt::WA_DeleteOnClose);
         m_windows.own(box);
@@ -356,7 +356,7 @@ void MeetingController::showWarning(const Meeting& m)
         m_occ[id].cancelled = true;
         closeWarning(id);
         if (const Meeting* mm = find(id))
-            ts3::print(ts3::currentServer(), kTag + QStringLiteral("Not moving you for '%1' this time.").arg(mm->name));
+            ts3::print(ts3::currentServer(), kTag + QString::fromUtf8("Not moving you for '%1' this time.").arg(mm->name));
     });
     popup->show();
     const quint64 schid = ts3::findServer(m.serverUid, m.host, m.port);

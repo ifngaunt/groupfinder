@@ -16,18 +16,18 @@ QString idsText(const GroupInfo& g)
     QStringList ids;
     for (quint64 id : g.ids)
         ids << QString::number(id);
-    return ids.join(QStringLiteral(", "));
+    return ids.join(QString::fromUtf8(", "));
 }
 } // namespace
 
 GroupChecklist::GroupChecklist(const QString& objectPrefix, QWidget* parent) : QWidget(parent)
 {
     m_filter = new QLineEdit(this);
-    m_filter->setObjectName(objectPrefix + QStringLiteral("Filter"));
-    m_filter->setPlaceholderText(QStringLiteral("Filter groups…"));
+    m_filter->setObjectName(objectPrefix + QString::fromUtf8("Filter"));
+    m_filter->setPlaceholderText(QString::fromUtf8("Filter groups…"));
     m_filter->setClearButtonEnabled(true);
     m_list = new QListWidget(this);
-    m_list->setObjectName(objectPrefix + QStringLiteral("List"));
+    m_list->setObjectName(objectPrefix + QString::fromUtf8("List"));
     m_list->setUniformItemSizes(true);
 
     auto* layout = new QVBoxLayout(this);
@@ -50,12 +50,12 @@ void GroupChecklist::setGroups(const QVector<GroupInfo>& groups)
         m_groups = groups;
         m_list->clear();
         for (int i = 0; i < groups.size(); ++i) {
-            auto* item = new QListWidgetItem(QStringLiteral("%1    (%2)").arg(groups[i].name, idsText(groups[i])), m_list);
+            auto* item = new QListWidgetItem(QString::fromUtf8("%1    (%2)").arg(groups[i].name, idsText(groups[i])), m_list);
             item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
             item->setCheckState(keep.contains(groups[i].name) ? Qt::Checked : Qt::Unchecked);
             item->setData(kIndexRole, i);
             item->setData(kNameRole, groups[i].name);
-            item->setToolTip(groups[i].ids.size() > 1 ? QStringLiteral("Several server groups share this name — any of them counts")
+            item->setToolTip(groups[i].ids.size() > 1 ? QString::fromUtf8("Several server groups share this name — any of them counts")
                                                       : QString());
         }
     }

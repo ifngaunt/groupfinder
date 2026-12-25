@@ -13,9 +13,9 @@ WarnPopup::WarnPopup(const Meeting& m, const QDateTime& startUtc, QWidget* paren
     : QDialog(parent, Qt::Dialog | Qt::WindowStaysOnTopHint | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
       m_startUtc(startUtc)
 {
-    setObjectName(QStringLiteral("gfWarnPopup"));
+    setObjectName(QString::fromUtf8("gfWarnPopup"));
     setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle(QStringLiteral("Meeting starting soon"));
+    setWindowTitle(QString::fromUtf8("Meeting starting soon"));
 
     auto* title = new QLabel(m.name.toHtmlEscaped(), this);
     QFont tf = title->font();
@@ -24,21 +24,21 @@ WarnPopup::WarnPopup(const Meeting& m, const QDateTime& startUtc, QWidget* paren
     title->setFont(tf);
 
     m_countdown = new QLabel(this);
-    m_countdown->setObjectName(QStringLiteral("gfCountdownLabel"));
+    m_countdown->setObjectName(QString::fromUtf8("gfCountdownLabel"));
     QFont cf = m_countdown->font();
     cf.setPointSizeF(cf.pointSizeF() * 2.0);
     m_countdown->setFont(cf);
 
-    auto* where = new QLabel(QStringLiteral("Channel <b>%1</b> &middot; %2")
+    auto* where = new QLabel(QString::fromUtf8("Channel <b>%1</b> &middot; %2")
                                  .arg(channelDisplayName(m).toHtmlEscaped(), m.serverName.toHtmlEscaped()),
                              this);
-    auto* hint = new QLabel(QStringLiteral("You will be moved automatically when the countdown ends."), this);
+    auto* hint = new QLabel(QString::fromUtf8("You will be moved automatically when the countdown ends."), this);
     hint->setWordWrap(true);
 
-    auto* moveNow  = new QPushButton(QStringLiteral("Move now"), this);
-    auto* dontMove = new QPushButton(QStringLiteral("Don't move me"), this);
-    moveNow->setObjectName(QStringLiteral("gfMoveNowButton"));
-    dontMove->setObjectName(QStringLiteral("gfDontMoveButton"));
+    auto* moveNow  = new QPushButton(QString::fromUtf8("Move now"), this);
+    auto* dontMove = new QPushButton(QString::fromUtf8("Don't move me"), this);
+    moveNow->setObjectName(QString::fromUtf8("gfMoveNowButton"));
+    dontMove->setObjectName(QString::fromUtf8("gfDontMoveButton"));
     moveNow->setDefault(true);
     connect(moveNow, &QPushButton::clicked, this, [this] { emit moveNowClicked(); });
     connect(dontMove, &QPushButton::clicked, this, [this] { emit dontMoveClicked(); });
@@ -52,7 +52,7 @@ WarnPopup::WarnPopup(const Meeting& m, const QDateTime& startUtc, QWidget* paren
     layout->setContentsMargins(20, 16, 20, 16);
     layout->setSpacing(6);
     layout->addWidget(title);
-    layout->addWidget(new QLabel(QStringLiteral("starts in"), this));
+    layout->addWidget(new QLabel(QString::fromUtf8("starts in"), this));
     layout->addWidget(m_countdown);
     layout->addWidget(where);
     layout->addSpacing(6);
@@ -77,8 +77,8 @@ void WarnPopup::showEvent(QShowEvent* e)
 void WarnPopup::updateCountdown()
 {
     const qint64 secs = QDateTime::currentDateTimeUtc().secsTo(m_startUtc);
-    m_countdown->setText(secs > 0 ? QStringLiteral("%1:%2").arg(secs / 60).arg(secs % 60, 2, 10, QLatin1Char('0'))
-                                  : QStringLiteral("now"));
+    m_countdown->setText(secs > 0 ? QString::fromUtf8("%1:%2").arg(secs / 60).arg(secs % 60, 2, 10, QLatin1Char('0'))
+                                  : QString::fromUtf8("now"));
 }
 
 } // namespace gf

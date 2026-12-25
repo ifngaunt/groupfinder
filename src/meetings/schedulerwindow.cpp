@@ -21,44 +21,44 @@ enum Column { ColOn, ColName, ColServer, ColChannel, ColRepeats, ColNext, ColCou
 QString nextText(const Meeting& m, const QDateTime& nextUtc)
 {
     if (!m.enabled)
-        return QStringLiteral("off");
+        return QString::fromUtf8("off");
     if (!nextUtc.isValid())
-        return QStringLiteral("—");
+        return QString::fromUtf8("—");
     const qint64 secs = QDateTime::currentDateTimeUtc().secsTo(nextUtc);
-    const QString in  = secs < 3600        ? QStringLiteral("in %1 min").arg(std::max<qint64>(1, secs / 60))
-                        : secs < 36 * 3600 ? QStringLiteral("in %1 h").arg((secs + 1800) / 3600)
-                                           : QStringLiteral("in %1 d").arg((secs + 43200) / 86400);
-    return QStringLiteral("%1  ·  %2").arg(QLocale::system().toString(nextUtc.toLocalTime(), QStringLiteral("ddd d MMM, HH:mm")), in);
+    const QString in  = secs < 3600        ? QString::fromUtf8("in %1 min").arg(std::max<qint64>(1, secs / 60))
+                        : secs < 36 * 3600 ? QString::fromUtf8("in %1 h").arg((secs + 1800) / 3600)
+                                           : QString::fromUtf8("in %1 d").arg((secs + 43200) / 86400);
+    return QString::fromUtf8("%1  ·  %2").arg(QLocale::system().toString(nextUtc.toLocalTime(), QString::fromUtf8("ddd d MMM, HH:mm")), in);
 }
 
 QString repeatText(const Meeting& m)
 {
-    QString t = describeRepeat(m.schedule) + QStringLiteral(" at ") + m.schedule.time.toString(QStringLiteral("HH:mm"));
+    QString t = describeRepeat(m.schedule) + QString::fromUtf8(" at ") + m.schedule.time.toString(QString::fromUtf8("HH:mm"));
     if (scheduleZone(m.schedule) != QTimeZone::systemTimeZone())
-        t += QStringLiteral(" (%1)").arg(QString::fromUtf8(m.schedule.timeZoneId));
+        t += QString::fromUtf8(" (%1)").arg(QString::fromUtf8(m.schedule.timeZoneId));
     if (m.action == Action::WarnThenMove)
-        t += QStringLiteral(", warn %1 min").arg(m.warnMinutes);
+        t += QString::fromUtf8(", warn %1 min").arg(m.warnMinutes);
     return t;
 }
 } // namespace
 
 SchedulerWindow::SchedulerWindow(MeetingController* controller, QWidget* parent) : QDialog(parent), m_c(controller)
 {
-    setObjectName(QStringLiteral("gfSchedulerWindow"));
+    setObjectName(QString::fromUtf8("gfSchedulerWindow"));
     setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle(QStringLiteral("Group Finder — Meetings"));
+    setWindowTitle(QString::fromUtf8("Group Finder — Meetings"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     resize(980, 400);
 
-    auto* intro = new QLabel(QStringLiteral("At each meeting's start you are moved into its channel — or connected to its server in a new tab. "
-                                            "Times are shown in your local time."),
+    auto* intro = new QLabel(QString::fromUtf8("At each meeting's start you are moved into its channel — or connected to its server in a new tab. "
+                                               "Times are shown in your local time."),
                              this);
     intro->setWordWrap(true);
 
     m_table = new QTableWidget(0, ColCount, this);
-    m_table->setObjectName(QStringLiteral("gfMeetingTable"));
-    m_table->setHorizontalHeaderLabels({QStringLiteral("On"), QStringLiteral("Meeting"), QStringLiteral("Server"),
-                                        QStringLiteral("Channel"), QStringLiteral("Repeats"), QStringLiteral("Next start")});
+    m_table->setObjectName(QString::fromUtf8("gfMeetingTable"));
+    m_table->setHorizontalHeaderLabels({QString::fromUtf8("On"), QString::fromUtf8("Meeting"), QString::fromUtf8("Server"),
+                                        QString::fromUtf8("Channel"), QString::fromUtf8("Repeats"), QString::fromUtf8("Next start")});
     m_table->verticalHeader()->hide();
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -71,22 +71,22 @@ SchedulerWindow::SchedulerWindow(MeetingController* controller, QWidget* parent)
     header->setSectionResizeMode(ColName, QHeaderView::Stretch);
     header->setHighlightSections(false);
 
-    m_empty = new QLabel(QStringLiteral("No meetings yet. Right-click a channel and choose <b>Add meeting here…</b>, or click <b>Add…</b>."), this);
-    m_empty->setObjectName(QStringLiteral("gfEmptyLabel"));
+    m_empty = new QLabel(QString::fromUtf8("No meetings yet. Right-click a channel and choose <b>Add meeting here…</b>, or click <b>Add…</b>."), this);
+    m_empty->setObjectName(QString::fromUtf8("gfEmptyLabel"));
     m_empty->setAlignment(Qt::AlignCenter);
     m_empty->setWordWrap(true);
 
-    auto* add = new QPushButton(QStringLiteral("Add…"), this);
-    m_edit    = new QPushButton(QStringLiteral("Edit…"), this);
-    m_remove  = new QPushButton(QStringLiteral("Remove"), this);
-    m_join    = new QPushButton(QStringLiteral("Join now"), this);
-    auto* close = new QPushButton(QStringLiteral("Close"), this);
-    add->setObjectName(QStringLiteral("gfAddButton"));
-    close->setObjectName(QStringLiteral("gfCloseButton"));
-    m_edit->setObjectName(QStringLiteral("gfEditButton"));
-    m_remove->setObjectName(QStringLiteral("gfRemoveButton"));
-    m_join->setObjectName(QStringLiteral("gfJoinNowButton"));
-    m_join->setToolTip(QStringLiteral("Move to (or connect to) this meeting's channel right now"));
+    auto* add = new QPushButton(QString::fromUtf8("Add…"), this);
+    m_edit    = new QPushButton(QString::fromUtf8("Edit…"), this);
+    m_remove  = new QPushButton(QString::fromUtf8("Remove"), this);
+    m_join    = new QPushButton(QString::fromUtf8("Join now"), this);
+    auto* close = new QPushButton(QString::fromUtf8("Close"), this);
+    add->setObjectName(QString::fromUtf8("gfAddButton"));
+    close->setObjectName(QString::fromUtf8("gfCloseButton"));
+    m_edit->setObjectName(QString::fromUtf8("gfEditButton"));
+    m_remove->setObjectName(QString::fromUtf8("gfRemoveButton"));
+    m_join->setObjectName(QString::fromUtf8("gfJoinNowButton"));
+    m_join->setToolTip(QString::fromUtf8("Move to (or connect to) this meeting's channel right now"));
 
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(add);
@@ -186,8 +186,8 @@ void SchedulerWindow::confirmRemove()
             name = m.name;
     if (id.isEmpty())
         return;
-    auto* box = new QMessageBox(QMessageBox::Question, QStringLiteral("Remove meeting"),
-                                QStringLiteral("Remove \"%1\"?").arg(name), QMessageBox::Yes | QMessageBox::No, this);
+    auto* box = new QMessageBox(QMessageBox::Question, QString::fromUtf8("Remove meeting"),
+                                QString::fromUtf8("Remove \"%1\"?").arg(name), QMessageBox::Yes | QMessageBox::No, this);
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setAttribute(Qt::WA_QuitOnClose, false);
     connect(box, &QMessageBox::finished, this, [this, id](int result) {

@@ -96,20 +96,20 @@ QString describeRepeat(const Schedule& s)
     const int n = s.interval;
     switch (s.repeat) {
         case Repeat::Once:
-            return QStringLiteral("Once");
+            return QString::fromUtf8("Once");
         case Repeat::Daily:
-            return n == 1 ? QStringLiteral("Daily") : QStringLiteral("Every %1 days").arg(n);
+            return n == 1 ? QString::fromUtf8("Daily") : QString::fromUtf8("Every %1 days").arg(n);
         case Repeat::Weekly: {
             QStringList days;
             for (int i = 0; i < 7; ++i)
                 if (s.weekdays & (1u << i))
                     days << QString::fromLatin1(kDays[i]);
-            const QString on = days.join(QStringLiteral(", "));
-            return n == 1 ? QStringLiteral("Weekly on %1").arg(on) : QStringLiteral("Every %1 weeks on %2").arg(n).arg(on);
+            const QString on = days.join(QString::fromUtf8(", "));
+            return n == 1 ? QString::fromUtf8("Weekly on %1").arg(on) : QString::fromUtf8("Every %1 weeks on %2").arg(n).arg(on);
         }
         case Repeat::Monthly:
-            return n == 1 ? QStringLiteral("Monthly on day %1").arg(s.startDate.day())
-                          : QStringLiteral("Every %1 months on day %2").arg(n).arg(s.startDate.day());
+            return n == 1 ? QString::fromUtf8("Monthly on day %1").arg(s.startDate.day())
+                          : QString::fromUtf8("Every %1 months on day %2").arg(n).arg(s.startDate.day());
     }
     return QString();
 }

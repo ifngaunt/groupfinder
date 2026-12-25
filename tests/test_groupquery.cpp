@@ -80,6 +80,15 @@ private slots:
         const auto g = sampleGroups();
         QCOMPARE(gf::resolveQuery(gf::buildQuery({g[0], g[2]}), g), (QVector<int>{0, 2}));
     }
+    void resolve_groupNamedLikeAnId()
+    {
+        // 0 "62"{99}, 1 Guest{6}, 2 Head Administrator{62}
+        const auto g = gf::mergeGroupsByName({{99, QStringLiteral("62")}, {6, QStringLiteral("Guest")}, {62, QStringLiteral("Head Administrator")}});
+        QCOMPARE(gf::resolveQuery(gf::buildQuery({g[0]}), g), (QVector<int>{0}));
+        QCOMPARE(gf::resolveQuery(QStringLiteral("\"62\""), g), (QVector<int>{0}));  // quoted: name first
+        QCOMPARE(gf::resolveQuery(QStringLiteral("62"), g), (QVector<int>{2}));        // unquoted: ID
+        QCOMPARE(gf::resolveQuery(QStringLiteral("\"6\""), g), (QVector<int>{1}));   // no group is named "6"
+    }
 };
 
 QObject* createTestGroupQuery() { return new TestGroupQuery; }

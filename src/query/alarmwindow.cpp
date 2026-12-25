@@ -25,9 +25,9 @@ namespace gf {
 AlarmWindow::AlarmWindow(QueryController* controller, quint64 schid, const QVector<GroupInfo>* preset, QWidget* parent)
     : QDialog(parent), m_c(controller)
 {
-    setObjectName(QStringLiteral("gfAlarmWindow"));
+    setObjectName(QString::fromUtf8("gfAlarmWindow"));
     setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle(QStringLiteral("Group Finder — Connect Alarm"));
+    setWindowTitle(QString::fromUtf8("Group Finder — Connect Alarm"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     resize(560, 560);
     if (preset) {
@@ -37,22 +37,22 @@ AlarmWindow::AlarmWindow(QueryController* controller, quint64 schid, const QVect
     }
 
     m_server = new QComboBox(this);
-    m_server->setObjectName(QStringLiteral("gfAlarmServerCombo"));
-    m_enabled = new QCheckBox(QStringLiteral("Alarm enabled on this server"), this);
-    m_enabled->setObjectName(QStringLiteral("gfAlarmEnabled"));
+    m_server->setObjectName(QString::fromUtf8("gfAlarmServerCombo"));
+    m_enabled = new QCheckBox(QString::fromUtf8("Alarm enabled on this server"), this);
+    m_enabled->setObjectName(QString::fromUtf8("gfAlarmEnabled"));
 
-    m_groups = new GroupChecklist(QStringLiteral("gfAlarmGroup"), this);
+    m_groups = new GroupChecklist(QString::fromUtf8("gfAlarmGroup"), this);
     m_unknown = new QLabel(this);
     m_unknown->setWordWrap(true);
     m_unknown->hide();
 
     m_sound = new QLineEdit(this);
-    m_sound->setObjectName(QStringLiteral("gfAlarmSoundEdit"));
-    m_sound->setPlaceholderText(QStringLiteral("default sound"));
+    m_sound->setObjectName(QString::fromUtf8("gfAlarmSoundEdit"));
+    m_sound->setPlaceholderText(QString::fromUtf8("default sound"));
     m_sound->setClearButtonEnabled(true);
-    auto* browse = new QPushButton(QStringLiteral("Browse…"), this);
-    auto* test   = new QPushButton(QStringLiteral("Test"), this);
-    test->setObjectName(QStringLiteral("gfAlarmTestButton"));
+    auto* browse = new QPushButton(QString::fromUtf8("Browse…"), this);
+    auto* test   = new QPushButton(QString::fromUtf8("Test"), this);
+    test->setObjectName(QString::fromUtf8("gfAlarmTestButton"));
     m_soundNote = new QLabel(this);
     auto* soundRow = new QHBoxLayout;
     soundRow->addWidget(m_sound, 1);
@@ -60,22 +60,22 @@ AlarmWindow::AlarmWindow(QueryController* controller, quint64 schid, const QVect
     soundRow->addWidget(test);
 
     m_preview = new QLabel(this);
-    m_preview->setObjectName(QStringLiteral("gfAlarmPreview"));
+    m_preview->setObjectName(QString::fromUtf8("gfAlarmPreview"));
     m_preview->setWordWrap(true);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     m_save = buttons->button(QDialogButtonBox::Save);
-    m_save->setObjectName(QStringLiteral("gfAlarmSaveButton"));
+    m_save->setObjectName(QString::fromUtf8("gfAlarmSaveButton"));
 
     auto* form = new QFormLayout;
-    form->addRow(QStringLiteral("Server"), m_server);
+    form->addRow(QString::fromUtf8("Server"), m_server);
     form->addRow(QString(), m_enabled);
-    form->addRow(QStringLiteral("Sound"), soundRow);
+    form->addRow(QString::fromUtf8("Sound"), soundRow);
     form->addRow(QString(), m_soundNote);
 
     auto* layout = new QVBoxLayout(this);
     layout->addLayout(form);
-    layout->addWidget(new QLabel(QStringLiteral("<b>Alert when someone connects who is in <i>all</i> ticked groups</b>"), this));
+    layout->addWidget(new QLabel(QString::fromUtf8("<b>Alert when someone connects who is in <i>all</i> ticked groups</b>"), this));
     layout->addWidget(m_groups, 1);
     layout->addWidget(m_unknown);
     layout->addWidget(m_preview);
@@ -135,7 +135,7 @@ void AlarmWindow::loadServer()
 {
     const quint64 schid = currentSchid();
     if (!schid) {
-        m_groups->showMessage(QStringLiteral("Connect to a server first."));
+        m_groups->showMessage(QString::fromUtf8("Connect to a server first."));
         m_save->setEnabled(false);
         return;
     }
@@ -152,7 +152,7 @@ void AlarmWindow::applyGroups()
 {
     const quint64 schid = currentSchid();
     if (!m_c->hasGroups(schid)) {
-        m_groups->showMessage(QStringLiteral("Loading groups…"));
+        m_groups->showMessage(QString::fromUtf8("Loading groups…"));
         m_save->setEnabled(false);  // saving now would wipe the stored groups
         updatePreview();
         return;
@@ -169,8 +169,8 @@ void AlarmWindow::applyGroups()
     }
     m_groups->setTickedNames(names);
     m_unknown->setVisible(!unresolved.isEmpty());
-    m_unknown->setText(QStringLiteral("<i>Not on this server any more, will be removed when you save:</i> %1")
-                           .arg(unresolved.join(QStringLiteral(", ")).toHtmlEscaped()));
+    m_unknown->setText(QString::fromUtf8("<i>Not on this server any more, will be removed when you save:</i> %1")
+                           .arg(unresolved.join(QString::fromUtf8(", ")).toHtmlEscaped()));
     m_save->setEnabled(true);
     updatePreview();
 }
@@ -184,16 +184,16 @@ void AlarmWindow::updatePreview()
         return;
     }
     if (ticked.isEmpty()) {
-        m_preview->setText(QStringLiteral("No groups ticked — the alarm won't fire."));
+        m_preview->setText(QString::fromUtf8("No groups ticked — the alarm won't fire."));
         return;
     }
     QStringList names;
     for (const OnlineMatch& m : m_c->matching(schid, ticked))
         names << m.client.nickname.toHtmlEscaped();
-    QString text = names.isEmpty() ? QStringLiteral("Nobody online right now matches.")
-                                   : QStringLiteral("Online right now and matching (%1): %2").arg(names.size()).arg(names.join(QStringLiteral(", ")));
+    QString text = names.isEmpty() ? QString::fromUtf8("Nobody online right now matches.")
+                                   : QString::fromUtf8("Online right now and matching (%1): %2").arg(names.size()).arg(names.join(QString::fromUtf8(", ")));
     if (!m_enabled->isChecked())
-        text += QStringLiteral("<br><i>The alarm is off — tick “Alarm enabled” to use it.</i>");
+        text += QString::fromUtf8("<br><i>The alarm is off — tick “Alarm enabled” to use it.</i>");
     m_preview->setText(text);
 }
 
@@ -206,7 +206,7 @@ void AlarmWindow::save()
     const QByteArray sound = QDir::fromNativeSeparators(m_sound->text().trimmed()).toUtf8();
     GfAlarmConfig cfg{};
     if (query.size() >= int(sizeof(cfg.query)) || sound.size() >= int(sizeof(cfg.sound))) {
-        m_preview->setText(QStringLiteral("<b>Too many groups or too long a sound path to save.</b>"));
+        m_preview->setText(QString::fromUtf8("<b>Too many groups or too long a sound path to save.</b>"));
         return;
     }
     cfg.enabled = m_enabled->isChecked() ? 1 : 0;
@@ -221,7 +221,7 @@ void AlarmWindow::browseSound()
     const QString current = m_sound->text().trimmed();
     const QString dir     = current.isEmpty() ? QFileInfo(QString::fromUtf8(gf_alarm_default_sound())).absolutePath()
                                               : QFileInfo(current).absolutePath();
-    auto* dlg = new QFileDialog(this, QStringLiteral("Choose alarm sound"), dir, QStringLiteral("WAV sounds (*.wav)"));
+    auto* dlg = new QFileDialog(this, QString::fromUtf8("Choose alarm sound"), dir, QString::fromUtf8("WAV sounds (*.wav)"));
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setFileMode(QFileDialog::ExistingFile);
     connect(dlg, &QFileDialog::fileSelected, this, [this](const QString& file) { m_sound->setText(QDir::toNativeSeparators(file)); });
@@ -234,7 +234,7 @@ void AlarmWindow::testSound()
     const QByteArray path = QDir::fromNativeSeparators(m_sound->text().trimmed()).toUtf8();
     if (!schid)
         return;
-    m_soundNote->setText(gf_alarm_play(schid, path.constData()) ? QString() : QStringLiteral("<i>File not found.</i>"));
+    m_soundNote->setText(gf_alarm_play(schid, path.constData()) ? QString() : QString::fromUtf8("<i>File not found.</i>"));
 }
 
 } // namespace gf

@@ -20,12 +20,14 @@ QVector<GroupInfo> mergeGroupsByName(const QVector<QPair<quint64, QString>>& raw
 QVector<quint64> parseGroupCsv(const QString& csv);
 // AND over `required`, OR within each entry. No requirements -> false.
 bool clientMatches(const QVector<quint64>& clientGroups, const QVector<QVector<quint64>>& required);
-// Same tokenizer as plugin.c's split_quoted_args: spaces separate, "double quotes" group.
-QStringList splitQueryTokens(const QString& query);
+// Same tokenizer as plugin.c's split_quoted_args: spaces separate, "double quotes" group. `quoted` gets one
+// entry per token.
+QStringList splitQueryTokens(const QString& query, QVector<bool>* quoted = nullptr);
 // Alarm query text for ticked groups: each name quoted; a name containing '"' is written as its first ID.
 QString buildQuery(const QVector<GroupInfo>& ticked);
-// Indexes into `groups` that a stored query refers to (numeric token = group holding that ID; name =
-// exact match, else case-insensitive). Tokens that match nothing are appended to `unresolved`.
+// Indexes into `groups` that a stored query refers to (numeric token = group holding that ID, unless it is
+// quoted and a group has that name; name = exact match, else case-insensitive). Tokens that match nothing are
+// appended to `unresolved`.
 QVector<int> resolveQuery(const QString& query, const QVector<GroupInfo>& groups, QStringList* unresolved = nullptr);
 
 } // namespace gf

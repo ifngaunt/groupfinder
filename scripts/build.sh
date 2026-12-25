@@ -15,7 +15,7 @@ CMD=${1:-build}
 shift || true
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DIST="$REPO/dist"
-HARNESS_MODES_ALL="lifecycle execute warn thread screenshots edit modal alarm query limits unicode"
+HARNESS_MODES_ALL="lifecycle execute warn thread screenshots edit modal alarm query limits unicode numeric midsession unload"
 
 winenv() { (cd /mnt/c && cmd.exe /c "echo %$1%" 2>/dev/null | tr -d '\r'); }
 die() { echo "build.sh: $*" >&2; exit 1; }
@@ -92,12 +92,15 @@ do_test() {
 
 do_harness() {
   local modes=${*:-$HARNESS_MODES_ALL} m st=0
-  rm -rf "$ROOT/shots" && mkdir -p "$ROOT/shots"
+  rm -rf "$ROOT/shots" "$ROOT/fonts" && mkdir -p "$ROOT/shots" "$ROOT/fonts"
+  # The offscreen platform draws with the first font it finds, so give it Segoe UI only.
+  cp /mnt/c/Windows/Fonts/segoeui{,b,i,z}.ttf "$ROOT/fonts/" || die "Segoe UI not found in C:\\Windows\\Fonts"
   for m in $modes; do
-    run_bat "set \"QT_QPA_PLATFORM=offscreen\"" "set \"QT_QPA_FONTDIR=C:\\Windows\\Fonts\"" \
+    run_bat "set \"QT_QPA_PLATFORM=offscreen\"" "set \"QT_QPA_FONTDIR=$ROOT_W\\fonts\"" \
             "\"$ROOT_W\\build\\gf_harness.exe\" \"$ROOT_W\\build\\groupfinder.dll\" $m \"$ROOT_W\\shots\"" >/dev/null || st=1
     if [ -f "$ROOT/shots/harness-$m.log" ]; then
-      tr -d '\r' < "$ROOT/shots/harness-$m.log" | grep -E 'HARNESS|\[qt:[1-3]\]' || echo "harness $m: no result line (crash?)"
+      tr -d '\r' < "$ROOT/shots/harness-$m.log" | grep -E 'HARNESS|\[qt:[1-3]\]' || true
+      grep -q HARNESS "$ROOT/shots/harness-$m.log" || echo "harness $m: no result line (crash?)"
     else
       echo "harness $m: no log (crashed before start?)"; st=1
     fi

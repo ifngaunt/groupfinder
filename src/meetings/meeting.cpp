@@ -31,7 +31,7 @@ QStringList splitChannelPath(const QString& path)
 QString channelDisplayName(const Meeting& m)
 {
     const QStringList parts = splitChannelPath(m.channelPath);
-    return parts.isEmpty() ? QStringLiteral("#%1").arg(m.channelId) : parts.last();
+    return parts.isEmpty() ? QString::fromUtf8("#%1").arg(m.channelId) : parts.last();
 }
 
 MeetingStore::MeetingStore(QString iniPath) : m_path(std::move(iniPath)) {}
@@ -48,34 +48,34 @@ QVector<Meeting> MeetingStore::load() const
         ini.beginGroup(group);
         Meeting m;
         m.id              = group;
-        m.name            = ini.value(QStringLiteral("name")).toString();
-        m.enabled         = ini.value(QStringLiteral("enabled"), true).toBool();
-        m.serverName      = ini.value(QStringLiteral("serverName")).toString();
-        m.serverUid       = ini.value(QStringLiteral("serverUid")).toString();
-        m.host            = ini.value(QStringLiteral("host")).toString();
-        const uint port   = ini.value(QStringLiteral("port"), 9987).toUInt();
+        m.name            = ini.value(QString::fromUtf8("name")).toString();
+        m.enabled         = ini.value(QString::fromUtf8("enabled"), true).toBool();
+        m.serverName      = ini.value(QString::fromUtf8("serverName")).toString();
+        m.serverUid       = ini.value(QString::fromUtf8("serverUid")).toString();
+        m.host            = ini.value(QString::fromUtf8("host")).toString();
+        const uint port   = ini.value(QString::fromUtf8("port"), 9987).toUInt();
         m.port            = (port >= 1 && port <= 65535) ? quint16(port) : quint16(9987);
-        m.serverPassword  = ini.value(QStringLiteral("serverPassword")).toString();
-        m.nickname        = ini.value(QStringLiteral("nickname")).toString();
-        m.channelId       = ini.value(QStringLiteral("channelId")).toULongLong();
-        m.channelPath     = ini.value(QStringLiteral("channelPath")).toString();
-        m.channelPassword = ini.value(QStringLiteral("channelPassword")).toString();
+        m.serverPassword  = ini.value(QString::fromUtf8("serverPassword")).toString();
+        m.nickname        = ini.value(QString::fromUtf8("nickname")).toString();
+        m.channelId       = ini.value(QString::fromUtf8("channelId")).toULongLong();
+        m.channelPath     = ini.value(QString::fromUtf8("channelPath")).toString();
+        m.channelPassword = ini.value(QString::fromUtf8("channelPassword")).toString();
 
         Schedule& s  = m.schedule;
-        s.startDate  = QDate::fromString(ini.value(QStringLiteral("startDate")).toString(), Qt::ISODate);
-        const QString t = ini.value(QStringLiteral("time")).toString();
-        s.time       = QTime::fromString(t, QStringLiteral("HH:mm:ss"));
+        s.startDate  = QDate::fromString(ini.value(QString::fromUtf8("startDate")).toString(), Qt::ISODate);
+        const QString t = ini.value(QString::fromUtf8("time")).toString();
+        s.time       = QTime::fromString(t, QString::fromUtf8("HH:mm:ss"));
         if (!s.time.isValid())
-            s.time = QTime::fromString(t, QStringLiteral("HH:mm"));
-        s.timeZoneId = ini.value(QStringLiteral("timeZone")).toString().toUtf8();
-        const int r  = ini.value(QStringLiteral("repeat"), 0).toInt();
+            s.time = QTime::fromString(t, QString::fromUtf8("HH:mm"));
+        s.timeZoneId = ini.value(QString::fromUtf8("timeZone")).toString().toUtf8();
+        const int r  = ini.value(QString::fromUtf8("repeat"), 0).toInt();
         s.repeat     = (r >= 0 && r <= 3) ? Repeat(r) : Repeat::Once;
-        s.interval   = std::max(1, ini.value(QStringLiteral("interval"), 1).toInt());
-        s.weekdays   = quint8(ini.value(QStringLiteral("weekdays"), 0).toUInt() & 0x7F);
+        s.interval   = std::max(1, ini.value(QString::fromUtf8("interval"), 1).toInt());
+        s.weekdays   = quint8(ini.value(QString::fromUtf8("weekdays"), 0).toUInt() & 0x7F);
 
-        const int a   = ini.value(QStringLiteral("action"), 0).toInt();
+        const int a   = ini.value(QString::fromUtf8("action"), 0).toInt();
         m.action      = a == 1 ? Action::WarnThenMove : Action::MoveAtStart;
-        const int w   = ini.value(QStringLiteral("warnMinutes"), 2).toInt();
+        const int w   = ini.value(QString::fromUtf8("warnMinutes"), 2).toInt();
         m.warnMinutes = (w >= 1 && w <= 120) ? w : 2;
         ini.endGroup();
         out << m;
@@ -88,31 +88,30 @@ void MeetingStore::save(const QVector<Meeting>& meetings) const
     QSettings ini(m_path, QSettings::IniFormat);
     ini.setIniCodec("UTF-8");
     ini.clear();
-    // Top-level key: QSettings would keep this exact string in its process-wide cache, so it must not be
-    // a QStringLiteral (static data inside this DLL, gone after the plugin unloads). Keys inside groups
-    // are concatenated with the group prefix and therefore always heap copies.
-    ini.setValue(QString::fromLatin1("formatVersion"), 1);
+    // No QStringLiteral anywhere in src/: its data lives inside this DLL, but Qt keeps some strings after the
+    // plugin unloads (this key in the QSettings cache, the last drawn list item in the style).
+    ini.setValue(QString::fromUtf8("formatVersion"), 1);
     for (const Meeting& m : meetings) {
         ini.beginGroup(m.id);
-        ini.setValue(QStringLiteral("name"), m.name);
-        ini.setValue(QStringLiteral("enabled"), m.enabled);
-        ini.setValue(QStringLiteral("serverName"), m.serverName);
-        ini.setValue(QStringLiteral("serverUid"), m.serverUid);
-        ini.setValue(QStringLiteral("host"), m.host);
-        ini.setValue(QStringLiteral("port"), uint(m.port));
-        ini.setValue(QStringLiteral("serverPassword"), m.serverPassword);
-        ini.setValue(QStringLiteral("nickname"), m.nickname);
-        ini.setValue(QStringLiteral("channelId"), m.channelId);
-        ini.setValue(QStringLiteral("channelPath"), m.channelPath);
-        ini.setValue(QStringLiteral("channelPassword"), m.channelPassword);
-        ini.setValue(QStringLiteral("startDate"), m.schedule.startDate.toString(Qt::ISODate));
-        ini.setValue(QStringLiteral("time"), m.schedule.time.toString(QStringLiteral("HH:mm:ss")));
-        ini.setValue(QStringLiteral("timeZone"), QString::fromUtf8(m.schedule.timeZoneId));
-        ini.setValue(QStringLiteral("repeat"), int(m.schedule.repeat));
-        ini.setValue(QStringLiteral("interval"), m.schedule.interval);
-        ini.setValue(QStringLiteral("weekdays"), uint(m.schedule.weekdays));
-        ini.setValue(QStringLiteral("action"), int(m.action));
-        ini.setValue(QStringLiteral("warnMinutes"), m.warnMinutes);
+        ini.setValue(QString::fromUtf8("name"), m.name);
+        ini.setValue(QString::fromUtf8("enabled"), m.enabled);
+        ini.setValue(QString::fromUtf8("serverName"), m.serverName);
+        ini.setValue(QString::fromUtf8("serverUid"), m.serverUid);
+        ini.setValue(QString::fromUtf8("host"), m.host);
+        ini.setValue(QString::fromUtf8("port"), uint(m.port));
+        ini.setValue(QString::fromUtf8("serverPassword"), m.serverPassword);
+        ini.setValue(QString::fromUtf8("nickname"), m.nickname);
+        ini.setValue(QString::fromUtf8("channelId"), m.channelId);
+        ini.setValue(QString::fromUtf8("channelPath"), m.channelPath);
+        ini.setValue(QString::fromUtf8("channelPassword"), m.channelPassword);
+        ini.setValue(QString::fromUtf8("startDate"), m.schedule.startDate.toString(Qt::ISODate));
+        ini.setValue(QString::fromUtf8("time"), m.schedule.time.toString(QString::fromUtf8("HH:mm:ss")));
+        ini.setValue(QString::fromUtf8("timeZone"), QString::fromUtf8(m.schedule.timeZoneId));
+        ini.setValue(QString::fromUtf8("repeat"), int(m.schedule.repeat));
+        ini.setValue(QString::fromUtf8("interval"), m.schedule.interval);
+        ini.setValue(QString::fromUtf8("weekdays"), uint(m.schedule.weekdays));
+        ini.setValue(QString::fromUtf8("action"), int(m.action));
+        ini.setValue(QString::fromUtf8("warnMinutes"), m.warnMinutes);
         ini.endGroup();
     }
     ini.sync();

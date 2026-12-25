@@ -250,7 +250,7 @@ quint64 connectNewTab(const Meeting& m)
     if (!F)
         return 0;
     const QByteArray label   = m.serverName.toUtf8();
-    const QByteArray address = QStringLiteral("%1:%2").arg(m.host).arg(m.port).toUtf8();
+    const QByteArray address = QString::fromUtf8("%1:%2").arg(m.host).arg(m.port).toUtf8();
     const QByteArray spw     = m.serverPassword.toUtf8();
     const QByteArray nick    = m.nickname.toUtf8();
     const QByteArray channel = m.channelPath.toUtf8();

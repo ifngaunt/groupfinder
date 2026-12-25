@@ -2,7 +2,7 @@
 //
 //   gf_harness.exe <groupfinder.dll> <mode> <outdir>
 //
-// Modes: lifecycle, execute, warn, thread, screenshots. Prints "HARNESS OK <mode>" on success,
+// Modes: see HARNESS_MODES_ALL in scripts/build.sh. Prints "HARNESS OK <mode>" on success,
 // "HARNESS FAIL: ..." otherwise (exit 1). Everything is also written to <outdir>/harness-<mode>.log.
 // Only the TS3 functions the plugin is expected to call are faked; any other call hits a null
 // pointer and crashes the harness loudly.
@@ -150,15 +150,18 @@ struct FakeClient {
     uint64  channel;
 };
 const QVector<FakeClient> kClients = {
-    {5, QStringLiteral("HarnessUser"), QStringLiteral("harnessUID="), QStringLiteral("6"), 10},
+    {5, QStringLiteral("Dave"), QStringLiteral("daveUID="), QStringLiteral("6"), 10},
     {7, QStringLiteral("Alice"), QStringLiteral("aliceUID="), QStringLiteral("6,62"), 12},
     {8, QStringLiteral("Bob"), QStringLiteral("bobUID="), QStringLiteral("62"), 13},
     {9, QStringLiteral("Carol"), QStringLiteral("carolUID="), QStringLiteral("10"), 10},
 };
+FakeClient g_extraClient{};  // one more user for a single mode (clid 0 = none)
 const QVector<QPair<uint64, QString>> kGroups = {
     {6, QStringLiteral("Guest")}, {62, QStringLiteral("Head Administrator")}, {9, QStringLiteral("Admin")}, {10, QStringLiteral("Admin")}};
 const FakeClient* client(anyID clid)
 {
+    if (g_extraClient.clid && g_extraClient.clid == clid)
+        return &g_extraClient;
     for (const auto& c : kClients)
         if (c.clid == clid)
             return &c;
@@ -260,7 +263,7 @@ unsigned int f_getClientSelfVariableAsString(uint64 schid, size_t flag, char** r
 {
     if (!connected(schid))
         return ERROR_not_connected;
-    *r = dup(flag == CLIENT_NICKNAME ? QStringLiteral("HarnessUser") : QString());
+    *r = dup(flag == CLIENT_NICKNAME ? QStringLiteral("Dave") : QString());
     return ERROR_ok;
 }
 unsigned int f_getClientID(uint64 schid, anyID* r)
@@ -407,10 +410,11 @@ unsigned int f_getClientList(uint64 schid, anyID** r)
 {
     if (!connected(schid))
         return ERROR_not_connected;
-    *r = static_cast<anyID*>(malloc(sizeof(anyID) * size_t(kClients.size() + 1)));
+    *r = static_cast<anyID*>(malloc(sizeof(anyID) * size_t(kClients.size() + 2)));
     for (int i = 0; i < kClients.size(); ++i)
         (*r)[i] = kClients[i].clid;
-    (*r)[kClients.size()] = 0;
+    (*r)[kClients.size()]     = g_extraClient.clid;  // 0 ends the list
+    (*r)[kClients.size() + 1] = 0;
     return ERROR_ok;
 }
 unsigned int f_getClientVariableAsString(uint64, anyID clid, size_t flag, char** r)
@@ -518,6 +522,7 @@ void resetWorld()
     lastSound.clear();
     groupListRequests = 0;
     g_extraGroups.clear();
+    g_extraClient     = FakeClient{};
     currentSchid      = 1;
 }
 
@@ -600,6 +605,9 @@ void modeLifecycle(const QString& dll)
 
     CHECK(p.sym<ProcCmd>("ts3plugin_processCommand")(1, "help") == 0, "processCommand(help) not handled");
     CHECK(prints.join(QLatin1Char('\n')).contains(QLatin1String("Usage: /findgroup")), "help text not printed");
+    prints.clear();
+    CHECK(p.sym<ProcCmd>("ts3plugin_processCommand")(1, "") == 0, "processCommand without arguments not handled");
+    CHECK(prints.join(QLatin1Char('\n')).contains(QLatin1String("Usage: /findgroup")), "bare /findgroup printed no usage");
 
     p.sym<Configure>("ts3plugin_configure")(nullptr, nullptr);
     pump(500);
@@ -677,6 +685,15 @@ void modeExecute(const QString& dll)
     }
 }
 
+gf::Meeting startingIn(const QString& id, int secs)
+{
+    gf::Meeting m       = fixture(id, id, QStringLiteral("Ops/Briefing"), 12);
+    m.schedule.time     = QDateTime::currentDateTimeUtc().addSecs(secs).time();
+    m.action            = gf::Action::WarnThenMove;
+    m.warnMinutes       = 2;
+    return m;
+}
+
 void modeScreenshots(const QString& dll, const QString& out)
 {
     resetWorld();
@@ -686,8 +703,10 @@ void modeScreenshots(const QString& dll, const QString& out)
     op.schedule.time       = QTime(20, 0);
     op.schedule.timeZoneId = "Europe/Berlin";
     gf::Meeting standup = fixture(QStringLiteral("standup"), QStringLiteral("Stand-up"), QStringLiteral("Lobby"), 10);
-    standup.action      = gf::Action::WarnThenMove;
-    standup.enabled     = false;
+    standup.action              = gf::Action::WarnThenMove;
+    standup.enabled             = false;
+    standup.schedule.time       = QTime(9, 30);
+    standup.schedule.timeZoneId = "Europe/Berlin";
     gf::MeetingStore(iniPath()).save({op, standup});
 
     Plugin p;
@@ -699,7 +718,6 @@ void modeScreenshots(const QString& dll, const QString& out)
     CHECK(win, "scheduler not opened by Plugins menu item 1003");
     auto* table = child<QTableWidget>(win, "gfMeetingTable");
     CHECK(table->rowCount() == 2, QStringLiteral("expected 2 rows, got %1").arg(table->rowCount()));
-    grab(win, out, QStringLiteral("scheduler"));
 
     onMenu(1, PLUGIN_MENU_TYPE_CHANNEL, 1004, 12);
     pump(400);
@@ -707,36 +725,42 @@ void modeScreenshots(const QString& dll, const QString& out)
     CHECK(dlg, "meeting dialog not opened by channel menu item 1004");
     CHECK(child<QComboBox>(dlg, "gfChannelCombo")->currentData().toULongLong() == 12, "channel 12 not preselected");
     CHECK(child<QComboBox>(dlg, "gfServerCombo")->currentText().contains(QLatin1String("Test Server")), "server not preselected");
+    child<QLineEdit>(dlg, "gfNameEdit")->setText(QStringLiteral("Raid night"));
+    auto* zone = child<QComboBox>(dlg, "gfZoneCombo");  // not the zone of the machine that takes the screenshot
+    zone->setCurrentIndex(zone->findData(QByteArray("Europe/Berlin")));
+    pump(100);
     grab(dlg, out, QStringLiteral("meeting-dialog"));
 
-    child<QLineEdit>(dlg, "gfNameEdit")->setText(QStringLiteral("Harness meeting"));
     child<QPushButton>(dlg, "gfSaveButton")->click();
     pump(300);
     CHECK(!findVisible(QStringLiteral("gfMeetingDialog")), "dialog still open after Save");
     CHECK(table->rowCount() == 3, "new meeting not listed");
     bool found = false;
     for (const gf::Meeting& m : gf::MeetingStore(iniPath()).load())
-        if (m.name == QLatin1String("Harness meeting")) {
+        if (m.name == QLatin1String("Raid night")) {
             found = true;
             CHECK(m.channelId == 12 && m.channelPath == QLatin1String("Ops/Briefing"), "saved meeting has wrong channel");
             CHECK(m.serverUid == QLatin1String("UID1") && m.host == QLatin1String("ts.example.com") && m.port == 9987, "saved meeting has wrong server");
             CHECK(gf::isValid(m.schedule), "saved meeting has an invalid schedule");
         }
     CHECK(found, "new meeting not saved to the INI");
-    grab(win, out, QStringLiteral("scheduler-after-add"));
+    grab(win, out, QStringLiteral("scheduler"));
     p.unload();
+
+    // The warning pop-up, with most of its countdown left.
+    resetWorld();
+    gf::Meeting soon = startingIn(QStringLiteral("soon"), 107);
+    soon.name        = QStringLiteral("Weekly op");
+    gf::MeetingStore(iniPath()).save({soon});
+    Plugin w;
+    w.load(dll);
+    CHECK(waitFor([] { return findVisible(QStringLiteral("gfWarnPopup")) != nullptr; }), "warning pop-up not shown");
+    pump(100);
+    grab(findVisible(QStringLiteral("gfWarnPopup")), out, QStringLiteral("warn-popup"));
+    w.unload();
 }
 
-gf::Meeting startingIn(const QString& id, int secs)
-{
-    gf::Meeting m       = fixture(id, id, QStringLiteral("Ops/Briefing"), 12);
-    m.schedule.time     = QDateTime::currentDateTimeUtc().addSecs(secs).time();
-    m.action            = gf::Action::WarnThenMove;
-    m.warnMinutes       = 2;
-    return m;
-}
-
-void modeWarn(const QString& dll, const QString& out)
+void modeWarn(const QString& dll)
 {
     // 1: countdown runs out -> moved automatically, pop-up closes.
     resetWorld();
@@ -749,7 +773,6 @@ void modeWarn(const QString& dll, const QString& out)
         CHECK(pop, "warning pop-up not shown");
         CHECK(sounds >= 1, "no sound played with the warning");
         CHECK(moves.isEmpty(), "moved before the start time");
-        grab(pop, out, QStringLiteral("warn-popup"));
         pump(4500);
         CHECK(moves.size() == 1 && moves[0].channel == 12, QStringLiteral("1: expected 1 move at start, got %1").arg(moves.size()));
         CHECK(!findVisible(QStringLiteral("gfWarnPopup")), "1: pop-up still open after start");
@@ -863,6 +886,45 @@ void modeEdit(const QString& dll)
     const auto saved = gf::MeetingStore(iniPath()).load();
     CHECK(saved.size() == 1, "meeting lost after edit");
     CHECK(gf::scheduleZone(saved[0].schedule) == QTimeZone::systemTimeZone(), "saving without touching the zone changed it");
+
+    // The meeting's channel no longer exists on the connected server: editing must keep it, not pick another one.
+    resetWorld();
+    gf::MeetingStore(iniPath()).save({fixture(QStringLiteral("gone"), QStringLiteral("Raid"), QStringLiteral("Ops/Raid room"), 999)});
+    {
+        Plugin p;
+        p.load(dll);
+        p.sym<OnMenu>("ts3plugin_onMenuItemEvent")(1, PLUGIN_MENU_TYPE_GLOBAL, 1003, 0);
+        pump(400);
+        QWidget* win = findVisible(QStringLiteral("gfSchedulerWindow"));
+        CHECK(win, "scheduler not shown");
+        auto edit = [win]() {
+            child<QTableWidget>(win, "gfMeetingTable")->selectRow(0);
+            child<QPushButton>(win, "gfEditButton")->click();
+            pump(300);
+            QWidget* dlg = findVisible(QStringLiteral("gfMeetingDialog"));
+            CHECK(dlg, "edit dialog not shown");
+            return dlg;
+        };
+        QWidget* dlg = edit();
+        const QString shown = child<QComboBox>(dlg, "gfChannelCombo")->currentText();
+        child<QPushButton>(dlg, "gfSaveButton")->click();
+        pump(300);
+        auto after = gf::MeetingStore(iniPath()).load();
+        CHECK(after.size() == 1 && after[0].channelPath == QLatin1String("Ops/Raid room") && after[0].channelId == 999,
+              QStringLiteral("editing changed the missing channel to %1 (%2)").arg(after.value(0).channelPath).arg(after.value(0).channelId));
+        CHECK(shown.contains(QLatin1String("Ops/Raid room")) && shown.contains(QLatin1String("not found")), "missing channel not marked: " + shown);
+
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);  // the first dialog, as TS3's event loop would
+        dlg = edit();                                                         // another channel can still be picked
+        auto* channels = child<QComboBox>(dlg, "gfChannelCombo");
+        CHECK(channels->count() == kChannels.size() + 1, QStringLiteral("expected the stored channel and %1 others").arg(kChannels.size()));
+        channels->setCurrentIndex(channels->findData(QVariant::fromValue<qulonglong>(12)));
+        child<QPushButton>(dlg, "gfSaveButton")->click();
+        pump(300);
+        after = gf::MeetingStore(iniPath()).load();
+        CHECK(after.size() == 1 && after[0].channelPath == QLatin1String("Ops/Briefing") && after[0].channelId == 12, "newly picked channel not saved");
+        p.unload();
+    }
 }
 
 void modeModal(const QString& dll)
@@ -902,10 +964,12 @@ void modeAlarm(const QString& dll)
     auto onConnect = p.sym<OnConnect>("ts3plugin_onConnectStatusChangeEvent");
     auto cmd       = p.sym<ProcCmd>("ts3plugin_processCommand");
     auto onMove    = p.sym<void (*)(uint64, anyID, uint64, uint64, int, const char*)>("ts3plugin_onClientMoveEvent");
+    prints.clear();
     onConnect(1, STATUS_CONNECTION_ESTABLISHED, 0);
     onConnect(2, STATUS_CONNECTION_ESTABLISHED, 0);
     pump(100);
     pump(200);  // both servers' group lists arrive (server 2 connected last)
+    CHECK(prints.isEmpty(), "connecting printed something although no alarm is set up: " + prints.join(QLatin1Char('|')));
     cmd(1, "alarm set \"Head Administrator\"");  // by name: needs server 1's group list, not server 2's
     cmd(1, "alarm on");
 
@@ -927,7 +991,9 @@ void modeAlarm(const QString& dll)
         CHECK(f.open(QIODevice::WriteOnly), "cannot write alarm cfg");
         f.write(QStringLiteral("enabled=1\nquery=62\nsound=%1\n").arg(QDir::toNativeSeparators(wav)).toUtf8());
     }
+    prints.clear();
     onConnect(2, STATUS_CONNECTION_ESTABLISHED, 0);  // reconnect reloads that server's settings
+    CHECK(prints.join(QLatin1Char('\n')).contains(QLatin1String("[Alarm] ENABLED  query: 62")), "no alarm status on connect: " + prints.join(QLatin1Char('|')));
     onMove(2, 8, 0, 10, ENTER_VISIBILITY, "");      // Bob (62) joins server 2
     CHECK(sounds == 2, "server 2's own alarm did not fire");
     CHECK(QDir::fromNativeSeparators(lastSound) == QDir::fromNativeSeparators(wav), "custom alarm sound not used: " + lastSound);
@@ -957,8 +1023,11 @@ QStringList ticked(QListWidget* list)
 void modeQuery(const QString& dll, const QString& out)
 {
     resetWorld();
+    servers[0].status = STATUS_DISCONNECTED;
     Plugin p;
-    p.load(dll);  // no connect event: as if the plugin was enabled mid-session (no group list cached yet)
+    p.load(dll);
+    servers[0].status = STATUS_CONNECTION_ESTABLISHED;  // no connect event: nobody has asked for the group list yet
+    CHECK(groupListRequests == 0, "group list requested for a tab that is not connected");
     auto onMenu = p.sym<OnMenu>("ts3plugin_onMenuItemEvent");
     auto cmd    = p.sym<ProcCmd>("ts3plugin_processCommand");
     auto onMove = p.sym<void (*)(uint64, anyID, uint64, uint64, int, const char*)>("ts3plugin_onClientMoveEvent");
@@ -976,10 +1045,10 @@ void modeQuery(const QString& dll, const QString& out)
     groupItem(groups, QStringLiteral("Head Administrator"))->setCheckState(Qt::Checked);
     pump(200);
     CHECK(results->rowCount() == 2, QStringLiteral("Head Administrator: expected Alice+Bob, got %1 rows").arg(results->rowCount()));
+    grab(finder, out, QStringLiteral("finder"));
     groupItem(groups, QStringLiteral("Guest"))->setCheckState(Qt::Checked);
     pump(200);
     CHECK(results->rowCount() == 1 && results->item(0, 0)->text() == QLatin1String("Alice"), "Head Administrator + Guest: expected only Alice");
-    grab(finder, out, QStringLiteral("finder"));
 
     prints.clear();
     child<QPushButton>(finder, "gfShowInChatButton")->click();
@@ -1009,10 +1078,10 @@ void modeQuery(const QString& dll, const QString& out)
     auto* alarmGroups = child<QListWidget>(alarm, "gfAlarmGroupList");
     CHECK(ticked(alarmGroups) == (QStringList{"Guest", "Head Administrator"}), "alarm window not prefilled: " + ticked(alarmGroups).join(','));
     CHECK(child<QCheckBox>(alarm, "gfAlarmEnabled")->isChecked(), "alarm not enabled by 'Set as connect alarm'");
+    grab(alarm, out, QStringLiteral("alarm-window"));  // before the sound is set: its path contains the user's folder
     const QString wav = QDir(QString::fromUtf8(configDir)).filePath(QStringLiteral("ding.wav"));
     QFile(wav).open(QIODevice::WriteOnly);
     child<QLineEdit>(alarm, "gfAlarmSoundEdit")->setText(QDir::toNativeSeparators(wav));
-    grab(alarm, out, QStringLiteral("alarm-window"));
     child<QPushButton>(alarm, "gfAlarmSaveButton")->click();
     pump(300);
     CHECK(!findVisible(QStringLiteral("gfAlarmWindow")), "alarm window still open after Save");
@@ -1113,6 +1182,186 @@ void modeUnicode(const QString& dll)
               "non-ASCII custom sound not played: " + lastSound + " | " + prints.join(QLatin1Char('|')));
         p.unload();
     }
+
+    // Alarm settings survive a restart with a non-ASCII TS3 config folder.
+    const QByteArray asciiDir = configDir;
+    auto run = [&dll](const QStringList& commands) {  // one client session; returns what it printed
+        prints.clear();
+        Plugin p;
+        p.load(dll);
+        for (const QString& c : commands)
+            p.sym<ProcCmd>("ts3plugin_processCommand")(1, c.toUtf8().constData());
+        p.unload();
+        return prints.join(QLatin1Char('|'));
+    };
+    resetWorld();
+    const QString profile = dir + QStringLiteral("/TS3Client");
+    CHECK(QDir().mkpath(profile), "cannot create the config dir");
+    configDir = QDir::toNativeSeparators(profile).toUtf8();
+    run({QStringLiteral("alarm set 62"), QStringLiteral("alarm on")});
+    CHECK(QFile::exists(profile + QStringLiteral("/Test Server_alarm.cfg")), "alarm not saved in a non-ASCII config folder");
+    QString status = run({QStringLiteral("alarm status")});
+    CHECK(status.contains(QLatin1String("[Alarm] ENABLED  query: 62")), "alarm lost after a restart: " + status);
+
+    // Up to 1.4.1 the file name of a server with a non-ASCII name was read in the ANSI code page: still loaded,
+    // and saved under the right name from then on.
+    configDir       = asciiDir;
+    servers[0].name = QStringLiteral("Jörgs Server");
+    {
+        FILE* f = fopen((asciiDir + "/" + servers[0].name.toUtf8() + "_alarm.cfg").constData(), "w");
+        CHECK(f, "cannot write the old alarm cfg");
+        fputs("enabled=1\nquery=13\nsound=\n", f);
+        fclose(f);
+    }
+    status = run({QStringLiteral("alarm status"), QStringLiteral("alarm set 62")});
+    CHECK(status.contains(QLatin1String("[Alarm] ENABLED  query: 13")), "alarm file of an older version not loaded: " + status);
+    CHECK(QFile::exists(QDir(QString::fromUtf8(asciiDir)).filePath(QStringLiteral("Jörgs Server_alarm.cfg"))), "alarm not saved under the server's name");
+    status = run({QStringLiteral("alarm status")});
+    CHECK(status.contains(QLatin1String("[Alarm] ENABLED  query: 62")), "old alarm file used instead of the new one: " + status);
+
+    // Settings that cannot be written are reported.
+    configDir = QDir::toNativeSeparators(dir + QStringLiteral("/missing")).toUtf8();
+    status    = run({QStringLiteral("alarm on")});
+    CHECK(status.contains(QLatin1String("Could not save")), "no message when the alarm file cannot be written: " + status);
+    configDir = asciiDir;
+}
+
+void modeNumeric(const QString& dll)
+{
+    // A group whose NAME is a number that is another group's ID ("62" is the ID of Head Administrator).
+    resetWorld();
+    g_extraGroups = {{99, QStringLiteral("62")}};
+    Plugin p;
+    p.load(dll);
+    auto cmd    = p.sym<ProcCmd>("ts3plugin_processCommand");
+    auto onMove = p.sym<void (*)(uint64, anyID, uint64, uint64, int, const char*)>("ts3plugin_onClientMoveEvent");
+    p.sym<OnConnect>("ts3plugin_onConnectStatusChangeEvent")(1, STATUS_CONNECTION_ESTABLISHED, 0);
+    pump(200);
+    auto find = [&cmd](const char* args) {
+        prints.clear();
+        cmd(1, args);
+        return prints.value(0);
+    };
+    auto openAlarm = [&p](const QString& tick) {
+        p.sym<OnMenu>("ts3plugin_onMenuItemEvent")(1, PLUGIN_MENU_TYPE_GLOBAL, 1005, 0);
+        waitFor([] { return findVisible(QStringLiteral("gfFinderWindow")) != nullptr; });
+        QWidget* finder = findVisible(QStringLiteral("gfFinderWindow"));
+        auto* groups    = child<QListWidget>(finder, "gfGroupList");
+        waitFor([groups] { return groups->count() == 4; });
+        for (int i = 0; i < groups->count(); ++i)
+            groups->item(i)->setCheckState(Qt::Unchecked);
+        if (!tick.isEmpty())
+            groupItem(groups, tick)->setCheckState(Qt::Checked);
+        pump(100);
+        child<QPushButton>(finder, "gfUseAsAlarmButton")->click();
+        waitFor([] { return findVisible(QStringLiteral("gfAlarmWindow")) != nullptr; });
+        finder->close();
+        pump(100);
+        return findVisible(QStringLiteral("gfAlarmWindow"));
+    };
+
+    // Set from the window: only members of the ticked group (99) match, not those of the group with ID 62.
+    child<QPushButton>(openAlarm(QStringLiteral("62")), "gfAlarmSaveButton")->click();
+    pump(200);
+    onMove(1, 8, 0, 10, ENTER_VISIBILITY, "");  // Bob: group 62 only
+    CHECK(sounds == 0, "alarm for the group named \"62\" fired for a user of the group with ID 62");
+    g_extraClient = {20, QStringLiteral("Erin"), QStringLiteral("erinUID="), QStringLiteral("99"), 10};
+    onMove(1, 20, 0, 10, ENTER_VISIBILITY, "");
+    CHECK(sounds == 1, "alarm for the group named \"62\" did not fire for its member");
+    QWidget* alarm = openAlarm(QString());
+    CHECK(ticked(child<QListWidget>(alarm, "gfAlarmGroupList")) == QStringList{"62"},
+          "saved alarm shown with the wrong groups: " + ticked(child<QListWidget>(alarm, "gfAlarmGroupList")).join(','));
+    alarm->close();
+
+    // Chat command: quoted = name first (ID if there is no such name), unquoted = ID.
+    CHECK(find("\"62\"").contains(QLatin1String("Found 1 user(s) in group \"62\" (id 99)")), "quoted number not read as a name: " + prints.value(0));
+    CHECK(find("62").contains(QLatin1String("Found 2 user(s) in group \"Head Administrator\" (id 62)")), "unquoted number not read as an ID: " + prints.value(0));
+    CHECK(find("\"6\"").contains(QLatin1String("Found 2 user(s) in group \"Guest\" (id 6)")), "quoted number without such a name not read as an ID: " + prints.value(0));
+    sounds = 0;
+    cmd(1, "alarm set \"62\"");
+    onMove(1, 8, 0, 10, ENTER_VISIBILITY, "");
+    CHECK(sounds == 0, "alarm set \"62\" fired for a user of the group with ID 62");
+    cmd(1, "alarm set 62");
+    onMove(1, 8, 0, 10, ENTER_VISIBILITY, "");
+    CHECK(sounds == 1, "alarm set 62 did not fire for a user of the group with ID 62");
+    p.unload();
+}
+
+void modeMidSession(const QString& dll)
+{
+    // Plugin enabled while two tabs are already connected and one is not: no connect event arrives.
+    resetWorld();
+    servers << FakeServer{2, STATUS_CONNECTION_ESTABLISHED, QStringLiteral("Other Server"), QStringLiteral("UID2"), QStringLiteral("other.example.com"), 9987, 10}
+            << FakeServer{3, STATUS_DISCONNECTED, QStringLiteral("Third Server"), QStringLiteral("UID3"), QStringLiteral("third.example.com"), 9987, 10};
+    for (const char* name : {"Test Server", "Third Server"}) {
+        QFile f(QDir(QString::fromUtf8(configDir)).filePath(QString::fromLatin1(name) + QStringLiteral("_alarm.cfg")));
+        CHECK(f.open(QIODevice::WriteOnly), "cannot write alarm cfg");
+        f.write("enabled=1\nquery=\"Head Administrator\"\nsound=\n");
+    }
+    Plugin p;
+    p.load(dll);
+    auto cmd    = p.sym<ProcCmd>("ts3plugin_processCommand");
+    auto onMove = p.sym<void (*)(uint64, anyID, uint64, uint64, int, const char*)>("ts3plugin_onClientMoveEvent");
+    CHECK(groupListRequests == 2, QStringLiteral("expected a group list request for each of the 2 connected tabs, got %1").arg(groupListRequests));
+    onMove(1, 8, 0, 10, ENTER_VISIBILITY, "");  // Bob: Head Administrator
+    CHECK(sounds == 1, "saved alarm by group name silent after enabling the plugin mid-session");
+    for (uint64 schid : {1, 2}) {
+        prints.clear();
+        cmd(schid, "\"Head Administrator\"");
+        CHECK(prints.join(QLatin1Char('\n')).contains(QLatin1String("Found 2 user(s)")), "/findgroup by name failed: " + prints.join(QLatin1Char('|')));
+    }
+
+    // A tab whose list was never requested: a join asks for it once, and so does /findgroup.
+    server(3)->status = STATUS_CONNECTION_ESTABLISHED;
+    onMove(3, 8, 0, 10, ENTER_VISIBILITY, "");
+    onMove(3, 7, 0, 10, ENTER_VISIBILITY, "");
+    CHECK(groupListRequests == 3, QStringLiteral("expected 1 request from 2 joins without a group list, got %1").arg(groupListRequests - 2));
+    pump(200);
+    onMove(3, 8, 0, 10, ENTER_VISIBILITY, "");
+    CHECK(sounds == 2, "alarm still silent after the group list arrived");
+    servers << FakeServer{4, STATUS_CONNECTION_ESTABLISHED, QStringLiteral("Fourth Server"), QStringLiteral("UID4"), QStringLiteral("fourth.example.com"), 9987, 10};
+    prints.clear();
+    cmd(4, "\"Head Administrator\"");
+    CHECK(prints.join(QLatin1Char('\n')).contains(QLatin1String("not ready yet")), "no 'not ready' message: " + prints.join(QLatin1Char('|')));
+    pump(200);
+    prints.clear();
+    cmd(4, "\"Head Administrator\"");
+    CHECK(prints.join(QLatin1Char('\n')).contains(QLatin1String("Found 2 user(s)")), "/findgroup still not ready on the second try: " + prints.join(QLatin1Char('|')));
+    p.unload();
+}
+
+void modeUnload(const QString& dll)
+{
+    // Qt's style keeps the last item it drew. If the plugin drew it, its text must not live in the unloaded DLL:
+    // the next list that the application paints compares against it.
+    gf::Meeting off  = fixture(QStringLiteral("off"), QStringLiteral("Off"), QStringLiteral("Lobby"), 10);
+    off.enabled      = false;  // "Next start" is a fixed text: "off"
+    gf::Meeting done = fixture(QStringLiteral("done"), QStringLiteral("Done"), QStringLiteral("Lobby"), 10);
+    done.schedule.repeat = gf::Repeat::Once;  // in the past: "—"
+    const struct { const char* what; QVector<gf::Meeting> meetings; int status; int menu; const char* window; } states[] = {
+        {"scheduler, last meeting disabled", {off}, STATUS_CONNECTION_ESTABLISHED, 1003, "gfSchedulerWindow"},
+        {"scheduler, last meeting over", {done}, STATUS_CONNECTION_ESTABLISHED, 1003, "gfSchedulerWindow"},
+        {"Find Users, not connected", {}, STATUS_DISCONNECTED, 1005, "gfFinderWindow"},
+    };
+    for (const auto& s : states) {
+        logLine(QStringLiteral("unload with: ") + QString::fromUtf8(s.what));
+        resetWorld();
+        servers[0].status = s.status;
+        gf::MeetingStore(iniPath()).save(s.meetings);
+        Plugin p;
+        p.load(dll);
+        p.sym<OnMenu>("ts3plugin_onMenuItemEvent")(1, PLUGIN_MENU_TYPE_GLOBAL, s.menu, 0);
+        pump(500);
+        CHECK(findVisible(QString::fromLatin1(s.window)), "window not shown");
+        p.unload();
+
+        QListWidget host;
+        host.setAttribute(Qt::WA_QuitOnClose, false);
+        host.addItems({QStringLiteral("host item 1"), QStringLiteral("host item 2")});
+        host.show();
+        pump(200);
+        host.grab();
+    }
 }
 
 } // namespace
@@ -1147,7 +1396,7 @@ int main(int argc, char** argv)
         else if (mode == QLatin1String("screenshots"))
             modeScreenshots(dll, out);
         else if (mode == QLatin1String("warn"))
-            modeWarn(dll, out);
+            modeWarn(dll);
         else if (mode == QLatin1String("thread"))
             modeThread(dll);
         else if (mode == QLatin1String("edit"))
@@ -1162,6 +1411,12 @@ int main(int argc, char** argv)
             modeLimits(dll);
         else if (mode == QLatin1String("unicode"))
             modeUnicode(dll);
+        else if (mode == QLatin1String("numeric"))
+            modeNumeric(dll);
+        else if (mode == QLatin1String("midsession"))
+            modeMidSession(dll);
+        else if (mode == QLatin1String("unload"))
+            modeUnload(dll);
         else
             fail(QStringLiteral("unknown mode ") + mode);
 

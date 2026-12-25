@@ -30,7 +30,7 @@ void gf_meetings_init(const struct TS3Functions* funcs, const char* pluginID, co
     if (g_controller.load() || !app || !funcs)
         return;
     gf::ts3::setFunctions(funcs, QByteArray(pluginID ? pluginID : ""));
-    const QString ini = QDir(QString::fromUtf8(configDir ? configDir : ".")).filePath(QStringLiteral("groupfinder_meetings.ini"));
+    const QString ini = QDir(QString::fromUtf8(configDir ? configDir : ".")).filePath(QString::fromUtf8("groupfinder_meetings.ini"));
     auto* c = new gf::MeetingController(ini, QString::fromUtf8(soundPath ? soundPath : ""));
     gf::moveToGuiThread(c);
     g_controller.store(c);

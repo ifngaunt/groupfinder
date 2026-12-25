@@ -1,8 +1,10 @@
 /*
  * TeamSpeak 3 Group Finder plugin (cleaned) + Connect-Alarm via Menus & Persistence
  *
+ * Based on the TeamSpeak 3 client plugin SDK demo, Copyright (c) TeamSpeak Systems GmbH
+ *
  * Alarm configuration uses the same token syntax and matching logic as /findgroup:
- *   - Tokens may be server-group IDs or names (names can be quoted)
+ *   - Tokens may be server-group IDs or names (names can be quoted; a quoted number is a name first)
  *   - AND across tokens, OR across IDs that match a single name token
  *   - /findgroup alarm set "Head Administrator" "Guest"  -> both groups required
  *   - /findgroup alarm set 62 13                          -> both IDs required
@@ -112,6 +114,12 @@ static const GroupCache* ready_cache(uint64 schid) {
     return (c && c->ready) ? c : NULL;
 }
 
+/* Ask TS3 for schid's group list; it arrives through ts3plugin_onServerGroupList*Event. */
+static void request_groups(uint64 schid) {
+    if (!cache_for(schid)) cache_reset(schid);
+    ts3Functions.requestServerGroupList(schid, NULL);
+}
+
 static const char* resolve_group_name_by_id(uint64 schid, uint64 sgid) {
     const GroupCache* c = ready_cache(schid);
     if (!c) return NULL;
@@ -159,9 +167,10 @@ static int client_matches_sets(const char* csv, const GroupSet* sets, int sN) {
     return 1;
 }
 
-/* split a string into argv respecting double quotes. Returns argc. Allocates argv+strings; caller frees. */
-static int split_quoted_args(const char* s, char*** outv) {
-    char**  argv = NULL; size_t cap = 0, argc = 0; const char* p = s;
+/* split a string into argv respecting double quotes. Returns argc. quoted[i] tells whether argv[i] was quoted.
+ * Allocates argv+strings+quoted; caller frees with free_args. */
+static int split_quoted_args(const char* s, char*** outv, char** outquoted) {
+    char**  argv = NULL; char* quoted = NULL; size_t cap = 0, argc = 0; const char* p = s;
     while (*p == ' ') ++p;
     while (*p) {
         if (argc == cap) {
@@ -169,9 +178,12 @@ static int split_quoted_args(const char* s, char*** outv) {
             char** n = (char**)realloc(argv, ncap * sizeof(char*));
             if (!n) break;
             argv = n;
+            char* q = (char*)realloc(quoted, ncap);
+            if (!q) break;
+            quoted = q;
             cap = ncap;
         }
-        char buf[256]; size_t bi = 0;
+        char buf[256]; size_t bi = 0; const char is_quoted = (*p == '"');
         if (*p == '"') {
             ++p;
             while (*p && *p != '"' && bi + 1 < sizeof(buf)) buf[bi++] = *p++;
@@ -184,25 +196,48 @@ static int split_quoted_args(const char* s, char*** outv) {
             argv[argc] = (char*)malloc(bi + 1);
             if (!argv[argc]) break;
             memcpy(argv[argc], buf, bi + 1);
+            quoted[argc] = is_quoted;
             ++argc;
         }
         while (*p == ' ') ++p;
     }
     *outv = argv;
+    *outquoted = quoted;
     return (int)argc;
 }
 
+static void free_args(char** argv, char* quoted, int argc) {
+    for (int i = 0; i < argc; ++i) free(argv[i]);
+    free(argv);
+    free(quoted);
+}
+
+/* Is this token a group ID? A quoted number is a name first: it counts as an ID only once the group list is
+ * there and has no group of that name. */
+static int token_is_id(uint64 schid, const char* tok, int quoted, uint64* id) {
+    char* endp = NULL; long v = strtol(tok, &endp, 10);
+    if (!endp || *endp != '\0' || v <= 0) return 0;
+    if (quoted) {
+        const GroupCache* gc = ready_cache(schid);
+        if (!gc) return 0;
+        for (size_t k = 0; k < gc->count; ++k)
+            if (strcmp(gc->items[k].name, tok) == 0) return 0;
+    }
+    *id = (uint64)v;
+    return 1;
+}
+
 /* Build GroupSet[] from tokens using the same logic as /findgroup */
-static int build_groupsets_from_tokens(uint64 schid, char** tokens, int tokc, GroupSet* sets_out, int max_sets) {
+static int build_groupsets_from_tokens(uint64 schid, char** tokens, const char* quoted, int tokc, GroupSet* sets_out, int max_sets) {
     int sN = 0;
     for (int i = 0; i < tokc && sN < max_sets; ++i) {
         const char* tok = tokens[i];
         if (!tok || !*tok) continue;
         GroupSet gs; memset(&gs, 0, sizeof(gs));
-        char* endp = NULL; long v = strtol(tok, &endp, 10);
-        if (endp && *endp=='\0' && v>0) {
-            gs.ids[gs.m++] = (uint64)v;
-            const char* nm = resolve_group_name_by_id(schid, (uint64)v);
+        uint64 id = 0;
+        if (token_is_id(schid, tok, quoted[i], &id)) {
+            gs.ids[gs.m++] = id;
+            const char* nm = resolve_group_name_by_id(schid, id);
             gs.name = nm ? nm : tok;
         } else {
             const GroupCache* gc = ready_cache(schid);
@@ -282,13 +317,21 @@ static void copy_cfg_value(const char* value, char* dst, size_t dstsz) {
     dst[L] = '\0';
 }
 
+/* fopen for a UTF-8 path (narrow fopen would read it in the ANSI code page) */
+static FILE* utf8_fopen(const char* path, const wchar_t* mode) {
+    wchar_t wide[PATH_BUFSIZE];
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, PATH_BUFSIZE)) return NULL;
+    return _wfopen(wide, mode);
+}
+
 static void alarm_read_file(uint64 schid, GfAlarmConfig* cfg) {
     char path[PATH_BUFSIZE] = {0};
     char line[PATH_BUFSIZE + 32];
     FILE* f;
     memset(cfg, 0, sizeof(*cfg));
     make_cfg_path_for_server(schid, path, sizeof(path));
-    f = fopen(path, "r");
+    f = utf8_fopen(path, L"r");
+    if (!f) f = fopen(path, "r"); /* where versions before 1.4.2 saved non-ASCII names */
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
         if (!strncmp(line, "enabled=", 8)) {
@@ -302,16 +345,27 @@ static void alarm_read_file(uint64 schid, GfAlarmConfig* cfg) {
     fclose(f);
 }
 
+/* Print to schid's tab (or the current tab when schid is 0). */
+static void print_to(uint64 schid, const char* msg) {
+    if (schid) ts3Functions.printMessage(schid, msg, PLUGIN_MESSAGE_TARGET_SERVER);
+    else ts3Functions.printMessageToCurrentTab(msg);
+}
+
 static void alarm_write_file(uint64 schid, const GfAlarmConfig* cfg) {
     char path[PATH_BUFSIZE] = {0};
     FILE* f;
+    int ok = 0;
     make_cfg_path_for_server(schid, path, sizeof(path));
-    f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f, "enabled=%d\n", cfg->enabled ? 1 : 0);
-    fprintf(f, "query=%s\n", cfg->query);
-    fprintf(f, "sound=%s\n", cfg->sound);
-    fclose(f);
+    f = utf8_fopen(path, L"w");
+    if (f) {
+        ok = fprintf(f, "enabled=%d\nquery=%s\nsound=%s\n", cfg->enabled ? 1 : 0, cfg->query, cfg->sound) >= 0;
+        if (fclose(f) != 0) ok = 0;
+    }
+    if (!ok) {
+        char msg[PATH_BUFSIZE + 96];
+        snprintf(msg, sizeof(msg), "[Alarm] Could not save the settings, they will be lost when you disconnect. File: %s", path);
+        print_to(schid, msg);
+    }
 }
 
 /* Store cfg for schid in memory (taking a free slot, or the oldest one if all are used). Caller holds the lock. */
@@ -365,12 +419,6 @@ static void alarm_put(uint64 schid, const GfAlarmConfig* cfg) {
     alarm_store_locked(schid, cfg);
     ReleaseSRWLockExclusive(&g_alarm_lock);
     alarm_write_file(schid, cfg);
-}
-
-/* Print to schid's tab (or the current tab when schid is 0). */
-static void print_to(uint64 schid, const char* msg) {
-    if (schid) ts3Functions.printMessage(schid, msg, PLUGIN_MESSAGE_TARGET_SERVER);
-    else ts3Functions.printMessageToCurrentTab(msg);
 }
 
 static void alarm_print_status(uint64 schid) {
@@ -568,6 +616,20 @@ void ts3plugin_registerPluginID(const char* id) {
         gf_meetings_init(&ts3Functions, pluginID, cfgDir, g_default_wav);
         gf_query_init(&ts3Functions, pluginID);
     }
+
+    /* Tabs that are already connected (plugin enabled mid-session) get no connect event */
+    {
+        uint64* ids = NULL;
+        if (ts3Functions.getServerConnectionHandlerList(&ids) == ERROR_ok && ids) {
+            for (size_t i = 0; ids[i]; ++i) {
+                int status = STATUS_DISCONNECTED;
+                if (ts3Functions.getConnectionStatus(ids[i], &status) != ERROR_ok || status != STATUS_CONNECTION_ESTABLISHED) continue;
+                request_groups(ids[i]);
+                alarm_load_for_server(ids[i]);
+            }
+            ts3Functions.freeMemory(ids);
+        }
+    }
 }
 
 /* Make our "/findgroup" command available */
@@ -585,7 +647,9 @@ void ts3plugin_onConnectStatusChangeEvent(uint64 schid, int newStatus, unsigned 
 
         /* Load this server's alarm (<server name>_alarm.cfg) */
         alarm_load_for_server(schid);
-        alarm_print_status(schid);
+        GfAlarmConfig cfg;
+        alarm_get(schid, &cfg);
+        if (cfg.query[0]) alarm_print_status(schid);
     }
 }
 
@@ -662,11 +726,12 @@ void ts3plugin_onClientMoveEvent(uint64 schid, anyID clid, uint64 oldChannelID, 
     if (!cfg.enabled || !cfg.query[0]) return;
 
     /* Build GroupSet[] from stored query */
-    char** toks = NULL; int tokc = split_quoted_args(cfg.query, &toks);
-    if (tokc <= 0) { if (toks) free(toks); return; }
+    char** toks = NULL; char* quoted = NULL; int tokc = split_quoted_args(cfg.query, &toks, &quoted);
+    if (tokc <= 0) { free_args(toks, quoted, tokc); return; }
 
-    GroupSet sets[32]; int sN = build_groupsets_from_tokens(schid, toks, tokc, sets, 32);
-    for (int i=0;i<tokc;++i){ if(toks[i]) free(toks[i]); } if (toks) free(toks);
+    GroupSet sets[32]; int sN = build_groupsets_from_tokens(schid, toks, quoted, tokc, sets, 32);
+    free_args(toks, quoted, tokc);
+    if (sN == -1 && !cache_for(schid)) request_groups(schid); /* never requested: ready for the next join */
     if (sN < 0) return;
 
     char* sgroups = NULL;
@@ -708,6 +773,7 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
         "       /findgroup alarm on|off|status|set <criteria tokens...>|clear\n"
         "Notes:\n"
         "  • Names may be quoted, matching is case-insensitive for names.\n"
+        "  • A number is a group ID. Put it in quotes if it is the name of a group.\n"
         "  • Multiple tokens are ANDed; IDs within a token are ORed (for name matches).\n"
         "Examples:\n"
         "  /findgroup 62\n"
@@ -715,9 +781,12 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
         "  /findgroup alarm set 62 13\n"
         "  /findgroup alarm set \"Head Administrator\" Guest\n";
 
-    char** argv = NULL; 
-    int argc = split_quoted_args(command, &argv);
-    if (argc <= 0) goto done;
+    char** argv = NULL; char* quoted = NULL;
+    int argc = split_quoted_args(command, &argv, &quoted);
+    if (argc <= 0) {
+        ts3Functions.printMessageToCurrentTab(kUsage);
+        goto done;
+    }
 
     /* Handle alarm subcommand (settings of this server tab) */
     if (icmp(argv[0], "alarm") == 0) {
@@ -731,7 +800,7 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
             cfg.query[0] = '\0';
             for (int i=2; i<argc; ++i) {
                 const char* tok = argv[i]; if (!tok) continue;
-                int need_quote = strchr(tok, ' ') != NULL;
+                int need_quote = quoted[i] || strchr(tok, ' ') != NULL;
                 size_t cur = strlen(cfg.query);
                 if (cur + strlen(tok) + 4 >= sizeof(cfg.query)) break;
                 if (cur) strncat(cfg.query, " ", sizeof(cfg.query)-cur-1);
@@ -768,15 +837,16 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
         const char* tok = argv[i];
         if (!tok || !*tok) continue;
         GroupSet gs; memset(&gs, 0, sizeof(gs));
-        char* endp = NULL; long v = strtol(tok, &endp, 10);
+        uint64 id = 0;
 
-        if (endp && *endp == '\0' && v > 0) {
-            gs.ids[gs.m++] = (uint64)v;
-            const char* nm = resolve_group_name_by_id(schid, (uint64)v);
+        if (token_is_id(schid, tok, quoted[i], &id)) {
+            gs.ids[gs.m++] = id;
+            const char* nm = resolve_group_name_by_id(schid, id);
             gs.name = nm ? nm : tok;
         } else {
             const GroupCache* gc = ready_cache(schid);
             if (!gc) {
+                request_groups(schid);
                 ts3Functions.printMessageToCurrentTab("Group list not ready yet. Try again in a moment.");
                 goto done;
             }
@@ -861,6 +931,6 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
     ts3Functions.freeMemory(clids);
 
  done:
-    if (argv) { for (int k = 0; k < argc; ++k) if (argv[k]) free(argv[k]); free(argv); }
+    free_args(argv, quoted, argc);
     return 0;
 }

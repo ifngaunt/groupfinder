@@ -27,6 +27,7 @@ public:
 private:
     void fillServers();
     void onServerChanged();
+    bool isInitialServer(const ts3::ServerTab& t) const;
     void onChannelChanged();
     void onRepeatChanged();
     void updatePreview();
