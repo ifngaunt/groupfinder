@@ -2,14 +2,14 @@
 
 A TeamSpeak 3 client plugin that finds online users by their server groups, alerts you when such a user connects, and moves you into your meeting channels on time. Made by PhysicsGaunt.
 
-![Find Users window](imgs/finder.png)
+<img src="imgs/finder.png" alt="Find Users window: groups on the left, matching online users on the right" width="47%"> <img src="imgs/scheduler.png" alt="Meeting list with server, channel, repeat and next start" width="52%">
 
 ## Features
 
-- **Find users by group:** tick server groups and see who is online in all of them, and in which channel.
-- **Connect alarm:** a sound and a chat message when someone in your chosen groups connects. Each server has its own alarm.
-- **Meeting scheduler:** moves you into a channel at a set time, once or on a repeating schedule, with an optional warning first.
-- **Hotkeys** for all of it, and `/findgroup` commands in the chat.
+- **[Find users by group](#find-users-by-group):** tick server groups and see who is online in all of them, and in which channel.
+- **[Connect alarm](#connect-alarm):** a sound and a chat message when someone in your chosen groups connects. Each server has its own alarm.
+- **[Meeting scheduler](#meeting-scheduler):** moves you into a channel at a set time, once or on a repeating schedule, with an optional warning first. If you are not on the server, it connects you.
+- **[Hotkeys](#hotkeys)** for all of it, and `/findgroup` commands in the chat.
 
 ## Install
 
@@ -19,9 +19,13 @@ You need the 64-bit TeamSpeak 3 client for Windows, version 3.6.0 or newer.
 2. Close TeamSpeak and double-click the file.
 3. Start TeamSpeak and enable **Group Finder Plugin** in *Tools → Options → Addons → Plugins*.
 
+After that, the plugin's windows are in the menu *Plugins → Group Finder Plugin*:
+
+![The plugin's menu in TeamSpeak](imgs/menu.png)
+
 ## Find users by group
 
-Open *Plugins → Find Users by Group…*, pick a server and tick groups. The list shows everyone who is online in **all** ticked groups, with their channel, and refreshes every 3 seconds. The filter box finds groups by name or ID. Groups with the same name count as one.
+Open *Plugins → Group Finder Plugin → Find Users by Group…*, pick a server and tick groups. The list shows everyone who is online in **all** ticked groups, with their channel, and refreshes every 3 seconds. The filter box finds groups by name or ID. Groups with the same name count as one. TeamSpeak only reports people in channels you are subscribed to, so others are missing from the list and do not trigger the alarm.
 
 - **Show in chat** prints the list as clickable names, so you can message or move people from there.
 - **Set as connect alarm…** opens the alarm settings with the ticked groups filled in.
@@ -43,7 +47,7 @@ In *Find Users by Group*, click **Set as connect alarm…**, or **Connect alarm 
 
 When a matching user connects, you hear the sound and get a clickable name in that server's tab. This works for every server you are connected to. The alarm reacts to people connecting, not to channel changes.
 
-*Plugins → Connect Alarm: Toggle* switches it on and off. Chat commands:
+*Plugins → Group Finder Plugin → Connect Alarm: Toggle* switches the alarm of the current server tab on and off. Chat commands:
 
 ```
 /findgroup alarm set "Head Administrator" Guest
@@ -54,28 +58,62 @@ Alarms are stored by server name. Servers with the same name share one alarm, an
 
 ## Meeting scheduler
 
-![Meeting Scheduler window](imgs/scheduler.png)
+You enter a meeting once, and the plugin puts you into its channel when it starts.
 
-Open *Plugins → Meeting Scheduler…*, or right-click a channel and choose **Add meeting here…**. You must be connected to the server to add a meeting.
+### Plan a meeting
 
-Each meeting has a channel, a start time in a time zone of your choice (daylight saving is handled) and a repeat: once, or every N days, weeks (on chosen weekdays) or months. At the start time:
+1. Connect to the server where the meeting takes place.
+2. Right-click the meeting's channel and choose **Add meeting here…**. You can also open *Plugins → Group Finder Plugin → Meeting Scheduler…* and click **Add…**, which starts with the channel you are in.
+3. Set the date, time and time zone as announced, and how often the meeting repeats.
+4. Choose whether you want a warning before you are moved.
+5. Check the line at the bottom, which shows the next start in your own time, and click **Save**.
 
-- **connected to that server:** you are moved into the channel;
-- **not connected:** the plugin connects you to the server, straight into the channel.
+This example moves you into the channel *Briefing* every Friday at 22:00 Berlin time:
 
-You can have it move you right away, or warn you 1–60 minutes before. The warning stays on top, counts down and offers **Move now** and **Don't move me**. Closing it keeps the automatic move.
+<img src="imgs/meeting-dialog.png" alt="Meeting dialog with the sections Where, When and At start" width="440">
 
-<img src="imgs/meeting-dialog.png" alt="Meeting dialog" width="49%"> <img src="imgs/warning.png" alt="Warning pop-up" width="49%">
+| Field | What it is for |
+|---|---|
+| Name | Shown in the meeting list and in the warning. |
+| Server, Channel | Already filled in. You can pick any server you are connected to and any of its channels. |
+| Channel password | Only needed if the channel has one. It is filled in if TeamSpeak already knows it. If you pick another channel, check it: a password that is already in the field stays there. |
+| Nickname | Your name on the server if the plugin has to connect you. |
+| Starts, Time zone | Enter the first date and the time as announced, and pick the time zone they were announced in, for example 18:30 and *America/New_York*. The plugin converts them to your time and handles daylight saving. |
+| Repeat | Once, daily, weekly or monthly, and every how many days, weeks or months. For weekly meetings, tick the weekdays as announced, even if it is already the next day where you live. Today's weekday is ticked at first, and changing the date does not change that. |
+| At start | Move you automatically, or warn you 1–60 minutes before. |
+| Enabled | Untick it to save the meeting without running it. |
 
-In the list you can switch meetings on and off, edit them, or click **Join now** to go there immediately.
+### When the meeting starts
 
-- TeamSpeak must be running. A meeting is still carried out up to 5 minutes late, for example after the PC wakes up. After that it is skipped.
+- **You are on that server:** you are moved into the channel.
+- **You are not on that server:** the plugin connects you with your default TeamSpeak identity, straight into the channel. If you are on another server, this opens in a new tab and you stay connected there.
+
+If you chose a warning, a small window counts down to the start:
+
+<img src="imgs/warning.png" alt="Warning with a countdown and the buttons Don't move me and Move now" width="300">
+
+**Move now** takes you there immediately, and **Don't move me** skips the meeting this time only. If you ignore or close the window, you are moved when the countdown ends.
+
+### Change or pause meetings
+
+*Meeting Scheduler…* lists all your meetings with their next start in your own time:
+
+![Meeting list with the buttons Add, Edit, Remove, Join now and Close](imgs/scheduler.png)
+
+- Untick **On** to pause a meeting, and tick it again to resume.
+- Double-click a meeting to edit it. To delete it, select it and click **Remove**.
+- **Join now** takes you to the selected meeting's channel immediately.
+
+### Good to know
+
+- TeamSpeak must already be running when the meeting starts. If you open it later, you are not moved. If it was running while the PC was asleep, the meeting is still carried out up to 5 minutes late.
+- If you were not moved, look for lines starting with `[Meetings]` in your server tabs. They tell you, for example, that the channel was not found or that the server refused the move. A meeting that was skipped because it was too late leaves no message.
 - **Server and channel passwords are saved unencrypted** in `%APPDATA%\TS3Client\groupfinder_meetings.ini`. Do not share that file.
 - Use one TeamSpeak window at a time for editing meetings. Two running clients overwrite each other's changes.
 
 ## Hotkeys
 
-None are set by default. Add them in *Options → Hotkeys → Add → Plugins → Group Finder Plugin*:
+None are set by default. Add them in *Tools → Options → Hotkeys → Add → Plugins → Group Finder Plugin*:
 
 | Hotkey | What it does |
 |---|---|
