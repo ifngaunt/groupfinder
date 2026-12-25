@@ -1,12 +1,10 @@
-# groupfinder — TeamSpeak 3 client plugin
+# Development
 
-Native TS3 client plugin (plugin API **26**, Windows x64). Author: PhysicsGaunt. Features: Find Users by Group
-(window + `/findgroup`), per-server connect alarm (window: groups, sound, preview), meeting scheduler (auto-move or
-connect-in-new-tab at meeting time), plugin hotkeys. All Qt windows live in TS3's own Qt.
+Group Finder is a native TS3 client plugin (plugin API **26**, Windows x64). All Qt windows live in TS3's own Qt.
 
-Reference SDK is cloned alongside at `../ts3client-pluginsdk` (upstream `teamspeak/ts3client-pluginsdk`).
-`include/` and `src/plugin.h` here are **byte-identical** to the SDK — do not edit them; update by
-copying from the SDK when bumping the API version.
+`include/` and `src/plugin.h` are **byte-identical** to the
+[TeamSpeak plugin SDK](https://github.com/teamspeak/ts3client-pluginsdk). Do not edit them; copy them from the SDK
+when moving to a new API version.
 
 ## Build (MSVC + Qt, driven from WSL)
 
@@ -14,15 +12,17 @@ TS3 ships **Qt 5.15.2 built with MSVC 2019 x64** (`Qt5Core/Gui/Widgets.dll` in t
 plugin links against those DLLs, so it must be built with MSVC (MinGW C++ can't link MSVC-built Qt) in
 **Release** (Debug would bind to `Qt5Cored.dll`). Never ship Qt DLLs in the package.
 
-Toolchain on this machine:
-- Visual Studio Build Tools 2022 (MSVC 14.44, ABI-compatible with 2019) incl. CMake + Ninja.
-- Qt dev files: `%USERPROFILE%\Qt\5.15.2\msvc2019_64` (qtbase only), installed without admin via
-  `~/.venvs/aqt/bin/aqt install-qt windows desktop 5.15.2 win64_msvc2019_64 --archives qtbase --outputdir "$(wslpath "$(cmd.exe /c echo %USERPROFILE% | tr -d '\r')")/Qt"`.
+You need:
+- WSL with `rsync`, `zip`, `unzip` and `objdump` (binutils).
+- Visual Studio Build Tools 2022 with the C++ x64 tools, CMake and Ninja (ABI-compatible with MSVC 2019).
+- Qt 5.15.2 `msvc2019_64` (only qtbase) in `%USERPROFILE%\Qt\5.15.2\msvc2019_64`, or anywhere else with `GF_QT_DIR` set.
+  [aqtinstall](https://github.com/miurahr/aqtinstall) installs it without an account or admin rights; on Windows:
+  `aqt install-qt windows desktop 5.15.2 win64_msvc2019_64 --archives qtbase --outputdir %USERPROFILE%\Qt`
 
 ```sh
 scripts/build.sh build      # -> dist/groupfinder.dll, prints exports + checks DLL imports
 scripts/build.sh test       # + unit tests (QtTest)
-scripts/build.sh harness [modes]   # + plugin harness: lifecycle execute warn thread screenshots edit modal alarm query limits unicode
+scripts/build.sh harness [modes]   # + plugin harness: lifecycle execute warn thread screenshots edit modal alarm query limits unicode numeric midsession unload
 scripts/build.sh all        # build + test + every harness mode
 scripts/build.sh package    # -> dist/groupfinder-<version>.ts3_plugin
 ```
@@ -116,31 +116,32 @@ opens the scheduler.
   `lastWindowClosed`; writes
   screenshots. Each mode runs inside `app.exec()` (some Qt behaviour only happens in a running event loop),
   with `QT_QPA_PLATFORM=offscreen`.
-- Not testable here: the real TS3 client (theme, `guiConnect` behaviour, real return codes). Check those by hand.
+- Not testable here: the real TS3 client (theme, `guiConnect` behaviour, real return codes). Before a release, check by
+  hand: install the package; open every Plugins menu entry; right-click a channel → *Add meeting here…*; let a meeting
+  with a warning start (pop-up, sound, *Don't move me*, *Move now*); a meeting on a server you are not connected to;
+  the hotkeys; disabling the plugin while its windows are open.
 
-## Known issues / gotchas (as of 1.4.0)
+## Known limits
 
-1. `processCommand` duplicates `build_groupsets_from_tokens` inline instead of calling it.
-2. (fixed in 1.4.0: group cache and alarm are per server tab.) Up to 8 cached servers / 16 alarm slots; the
-   oldest is reused beyond that.
-3. Alarm config file is keyed by server **name**, not UID (renaming a server loses its alarm).
-4. (fixed in 1.4.0) plugin.c no longer maps snprintf→sprintf_s and `_strcpy` truncates (`strncpy_s(...,_TRUNCATE)`):
-   the `_s` functions *terminate the process* on overflow. Never reintroduce them for user-controlled text.
-   Paths: the plugin's own path comes from the W API converted to UTF-8; check UTF-8 paths with
-   `utf8_file_exists` (narrow `fopen` reads the ANSI code page). Alarm `.cfg` files still use narrow `fopen` on
-   `getConfigPath` + server name (changing that would orphan existing files).
-5. `icmp` is ASCII-only. Alarm matching is AND-only (no "any of these groups" mode). The C finder (/findgroup)
-   and the C++ window each have their own matcher with the same semantics (groupquery.cpp mirrors plugin.c).
-6. Repo hygiene: `plugin.o` (root, stale SDK demo) and `src/plugin.o` are tracked build artifacts;
-   `.travis.yml` is dead; `groupfinder/plugins/groupfinder.dll` is the old 1.2.0 MinGW build (packages are
-   built from `dist/`).
-7. Server/channel passwords for meetings are stored in plain text in the INI (like TS3 bookmarks).
-8. Never hand a `QStringLiteral` to Qt state that outlives the DLL (QSettings top-level keys, global caches):
-   its data lives in the DLL image. Never leave `WA_QuitOnClose` on a plugin window (`MeetingController::own`).
-9. Deferred review minors (1.4.0): alarm window re-applies saved ticks when the group list re-arrives (loses
-   unsaved ticks); "Loading groups…" forever without list permission (no retry/timeout), and plugin.c doesn't
-   request the list for tabs connected before the plugin was enabled; a group named like a number is saved as an
-   ID; window server lists don't refresh while open; template/query group types aren't filtered; >256 groups or
-   >16 same-name IDs exceed plugin.c's matcher limits. Older (1.3.0): cancel state resets on edit/restart; pop-up title escapes `&`; channel
-   switch in dialog keeps old auto-filled password; QSettings write errors not reported; host:port fallback +
-   channel-id fallback on a reinstalled server; list "Next" can lag 30 s.
+- Alarm files are named after the server **name**, not its unique ID: servers with the same name share one alarm, and
+  renaming a server loses it.
+- Alarm matching needs all groups; there is no "any of these groups" mode. `/findgroup` (C) and the windows (C++) have
+  separate matchers that must keep the same rules (`groupquery.cpp` mirrors `plugin.c`).
+- Up to 8 cached servers and 16 alarm slots; beyond that the oldest is reused. More than 256 groups on a server, or
+  more than 16 groups with the same name, exceed the matcher in `plugin.c`.
+- `/findgroup alarm set` accepts group names that do not exist, without a warning.
+- The windows read the server list only when they open, and show template and query groups too. Without permission to
+  list groups they stay on "Loading groups…". When a group list arrives again, unsaved ticks in the alarm window are lost.
+- Meetings: server and channel passwords are stored in plain text (like TeamSpeak bookmarks). Skipping a meeting is not
+  saved, so editing it or restarting TeamSpeak brings the move back. Two running clients overwrite each other's list.
+
+## Pitfalls
+
+- Never use `QStringLiteral` in `src/`: its data lives in the DLL image, and Qt keeps some strings (settings keys, list
+  item texts) after the DLL is unloaded, which crashes TS3. Use `QString::fromUtf8`. The harness mode `unload` checks this.
+- Never leave `WA_QuitOnClose` set on a plugin window (see `MeetingController::own`).
+- Never use the `_s` string functions (`strcpy_s`, `sprintf_s`) on user text in `plugin.c`: they terminate the process on
+  overflow. Use `_strcpy` and `snprintf`, which truncate.
+- TS3 paths are UTF-8. Open files with `utf8_fopen` and check them with `utf8_file_exists`; plain `fopen` reads the ANSI
+  code page. Alarm files are also looked up under their old ANSI name, so older files still load.
+- `icmp` ignores case for ASCII letters only.

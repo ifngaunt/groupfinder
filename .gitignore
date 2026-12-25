@@ -2,6 +2,10 @@
 .idea
 .vscode
 
+# Build output
+*.o
+*.obj
+*.dll
 *.ts3_plugin
 build/
 dist/
