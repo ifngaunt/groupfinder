@@ -133,13 +133,16 @@ MeetingDialog::MeetingDialog(const Meeting& initial, bool isNew, QWidget* parent
     m_daysRow = new QWidget(this);
     auto* daysLayout = new QHBoxLayout(m_daysRow);
     daysLayout->setContentsMargins(0, 0, 0, 0);
+    // A single day stored with a meeting that isn't weekly is the prefilled one, which was never shown: ignore it.
+    const bool ignoreDays = s.repeat != Repeat::Weekly && !(s.weekdays & (s.weekdays - 1));
     for (int i = 0; i < 7; ++i) {
         m_days[i] = new QCheckBox(QLocale::system().dayName(i + 1, QLocale::ShortFormat), m_daysRow);
         m_days[i]->setObjectName(QString::fromUtf8("gfDay%1").arg(i + 1));
-        m_days[i]->setChecked(s.weekdays & (1u << i));
+        m_days[i]->setChecked(!ignoreDays && (s.weekdays & (1u << i)));
         daysLayout->addWidget(m_days[i]);
     }
     daysLayout->addStretch(1);
+    m_dayFollowsDate = onlyDateDayTicked();
 
     auto* dateTime = new QHBoxLayout;
     dateTime->addWidget(m_date, 1);
@@ -202,12 +205,14 @@ MeetingDialog::MeetingDialog(const Meeting& initial, bool isNew, QWidget* parent
     connect(m_channel, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MeetingDialog::onChannelChanged);
     connect(m_repeat, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MeetingDialog::onRepeatChanged);
     connect(m_name, &QLineEdit::textChanged, this, &MeetingDialog::updatePreview);
-    connect(m_date, &QDateEdit::dateChanged, this, &MeetingDialog::updatePreview);
+    connect(m_date, &QDateEdit::dateChanged, this, &MeetingDialog::onDateChanged);
     connect(m_time, &QTimeEdit::timeChanged, this, &MeetingDialog::updatePreview);
     connect(m_zone, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MeetingDialog::updatePreview);
     connect(m_interval, QOverload<int>::of(&QSpinBox::valueChanged), this, &MeetingDialog::onRepeatChanged);
-    for (QCheckBox* d : m_days)
+    for (QCheckBox* d : m_days) {
         connect(d, &QCheckBox::toggled, this, &MeetingDialog::updatePreview);
+        connect(d, &QCheckBox::toggled, this, [this] { m_dayFollowsDate = onlyDateDayTicked(); });
+    }
     connect(m_warnRadio, &QRadioButton::toggled, m_warn, &QWidget::setEnabled);
     connect(m_enabled, &QCheckBox::toggled, this, &MeetingDialog::updatePreview);
     m_warn->setEnabled(m_warnRadio->isChecked());
@@ -304,10 +309,31 @@ void MeetingDialog::onRepeatChanged()
     m_unit->setText(r == Repeat::Daily ? (plural ? QString::fromUtf8("days") : QString::fromUtf8("day"))
                     : r == Repeat::Weekly ? (plural ? QString::fromUtf8("weeks") : QString::fromUtf8("week"))
                                           : (plural ? QString::fromUtf8("months") : QString::fromUtf8("month")));
-    if (r == Repeat::Weekly && std::none_of(std::begin(m_days), std::end(m_days), [](QCheckBox* d) { return d->isChecked(); }))
+    if (r == Repeat::Weekly && !tickedDays())
         m_days[m_date->date().dayOfWeek() - 1]->setChecked(true);
     updatePreview();
 }
+
+void MeetingDialog::onDateChanged()
+{
+    if (m_dayFollowsDate)
+        for (int i = 0; i < 7; ++i) {
+            QSignalBlocker block(m_days[i]);  // not a choice by the user
+            m_days[i]->setChecked(i == m_date->date().dayOfWeek() - 1);
+        }
+    updatePreview();
+}
+
+quint8 MeetingDialog::tickedDays() const
+{
+    quint8 days = 0;
+    for (int i = 0; i < 7; ++i)
+        if (m_days[i]->isChecked())
+            days |= quint8(1u << i);
+    return days;
+}
+
+bool MeetingDialog::onlyDateDayTicked() const { return tickedDays() == quint8(1u << (m_date->date().dayOfWeek() - 1)); }
 
 Schedule MeetingDialog::currentSchedule() const
 {
@@ -317,9 +343,7 @@ Schedule MeetingDialog::currentSchedule() const
     s.timeZoneId = m_zone->currentData().toByteArray();
     s.repeat     = Repeat(m_repeat->currentData().toInt());
     s.interval   = m_interval->value();
-    for (int i = 0; i < 7; ++i)
-        if (m_days[i]->isChecked())
-            s.weekdays |= quint8(1u << i);
+    s.weekdays   = tickedDays();
     return s;
 }
 

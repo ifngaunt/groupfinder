@@ -79,7 +79,7 @@ This example moves you into the channel *Briefing* every Friday at 22:00 Berlin 
 | Channel password | Only needed if the channel has one. It is filled in if TeamSpeak already knows it. If you pick another channel, check it: a password that is already in the field stays there. |
 | Nickname | Your name on the server if the plugin has to connect you. |
 | Starts, Time zone | Enter the first date and the time as announced, and pick the time zone they were announced in, for example 18:30 and *America/New_York*. The plugin converts them to your time and handles daylight saving. |
-| Repeat | Once, daily, weekly or monthly, and every how many days, weeks or months. For weekly meetings, tick the weekdays as announced, even if it is already the next day where you live. Today's weekday is ticked at first, and changing the date does not change that. |
+| Repeat | Once, daily, weekly or monthly, and every how many days, weeks or months. For weekly meetings, tick the weekdays as announced, even if it is already the next day where you live. The weekday of the start date is ticked automatically until you pick days yourself. |
 | At start | Move you automatically, or warn you 1–60 minutes before. |
 | Enabled | Untick it to save the meeting without running it. |
 
@@ -101,7 +101,7 @@ If you chose a warning, a small window counts down to the start:
 ![Meeting list with the buttons Add, Edit, Remove, Join now and Close](imgs/scheduler.png)
 
 - Untick **On** to pause a meeting, and tick it again to resume.
-- Double-click a meeting to edit it. To delete it, select it and click **Remove**.
+- Double-click a meeting to edit it. If you change the date of a weekly meeting, check the ticked weekdays: a single day that matches the date moves with it. To delete it, select it and click **Remove**.
 - **Join now** takes you to the selected meeting's channel immediately.
 
 ### Good to know

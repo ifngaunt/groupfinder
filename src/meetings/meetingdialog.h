@@ -30,6 +30,9 @@ private:
     bool isInitialServer(const ts3::ServerTab& t) const;
     void onChannelChanged();
     void onRepeatChanged();
+    void onDateChanged();
+    quint8 tickedDays() const;
+    bool onlyDateDayTicked() const;
     void updatePreview();
     Schedule currentSchedule() const;
 
@@ -49,6 +52,7 @@ private:
     QWidget*      m_everyRow  = nullptr;
     QWidget*      m_daysRow   = nullptr;
     QCheckBox*    m_days[7]   = {};
+    bool          m_dayFollowsDate = false;  // until the user picks other days
     QRadioButton* m_moveRadio = nullptr;
     QRadioButton* m_warnRadio = nullptr;
     QSpinBox*     m_warn      = nullptr;

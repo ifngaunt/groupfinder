@@ -22,7 +22,7 @@ You need:
 ```sh
 scripts/build.sh build      # -> dist/groupfinder.dll, prints exports + checks DLL imports
 scripts/build.sh test       # + unit tests (QtTest)
-scripts/build.sh harness [modes]   # + plugin harness: lifecycle execute warn thread screenshots edit modal alarm query limits unicode numeric midsession unload
+scripts/build.sh harness [modes]   # + plugin harness: lifecycle execute warn thread screenshots edit weekday modal alarm query limits unicode numeric midsession unload
 scripts/build.sh all        # build + test + every harness mode
 scripts/build.sh package    # -> dist/groupfinder-<version>.ts3_plugin
 ```
@@ -110,7 +110,7 @@ opens the scheduler.
 - `tests/plugin_harness.cpp` (`gf_harness <dll> <mode> <outdir>`): loads the real DLL with a fake
   `TS3Functions` (one server "Test Server"/UID1, channels Lobby/Ops/Ops→Briefing/AFK, self clid 5) and checks
   exports, menus (4), hotkeys (6), move/connect/not-found paths, warn pop-up countdown + buttons, calls from a
-  worker thread, clean unload (asserts the DLL is really unmapped), edit/save + Qt settings cache after unload,
+  worker thread, clean unload (asserts the DLL is really unmapped), edit/save + Qt settings cache after unload, the ticked weekday following the date (`weekday`),
   opening from inside a modal dialog, per-server alarms (`alarm`), both query windows end to end (`query`), long
   names/input (`limits`), non-ASCII plugin folder + sound (`unicode`), and that closing our windows never emits
   `lastWindowClosed`; writes

@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateEdit>
 #include <QDialog>
 #include <QSettings>
 #include <QLineEdit>
@@ -22,6 +23,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QThread>
@@ -927,6 +929,186 @@ void modeEdit(const QString& dll)
     }
 }
 
+// ---- weekday: the ticked weekday of a weekly meeting follows its date until the user picks days
+int tickedDays(QWidget* dlg)
+{
+    int days = 0;
+    for (int i = 0; i < 7; ++i)
+        if (child<QCheckBox>(dlg, QByteArray("gfDay" + QByteArray::number(i + 1)).constData())->isChecked())
+            days |= 1 << i;
+    return days;
+}
+
+int dayBit(const QDate& d) { return 1 << (d.dayOfWeek() - 1); }
+
+void clickDay(QWidget* dlg, int dayOfWeek)
+{
+    child<QCheckBox>(dlg, QByteArray("gfDay" + QByteArray::number(dayOfWeek)).constData())->click();
+}
+
+// Like the arrow keys of the date field: every day in between is set too.
+void stepDate(QWidget* dlg, int days)
+{
+    auto* date = child<QDateEdit>(dlg, "gfDateEdit");
+    for (int i = 0; i < qAbs(days); ++i)
+        date->setDate(date->date().addDays(days > 0 ? 1 : -1));
+}
+
+void modeWeekday(const QString& dll)
+{
+    const QDate monday(2030, 1, 7);
+    resetWorld();
+    gf::Meeting single = fixture(QStringLiteral("a-single"), QStringLiteral("Single"), QStringLiteral("Lobby"), 10);
+    single.schedule.repeat    = gf::Repeat::Weekly;
+    single.schedule.startDate = monday;
+    single.schedule.weekdays  = quint8(dayBit(monday));
+    gf::Meeting several = single;
+    several.id                = QStringLiteral("b-several");
+    several.schedule.weekdays = 0x01 | 0x04;  // Mon, Wed
+    gf::Meeting other = single;
+    other.id                  = QStringLiteral("c-other");
+    other.schedule.weekdays   = 0x10;  // starts on a Monday, runs on Fridays
+    gf::Meeting once = single;  // as saved up to 1.4.2: "Once", with the never shown weekday of the day it was created
+    once.id                   = QStringLiteral("d-once");
+    once.schedule.repeat      = gf::Repeat::Once;
+    once.schedule.weekdays    = 0x08;
+    gf::Meeting onceSeveral = once;  // was weekly on two days before
+    onceSeveral.id                = QStringLiteral("e-once-several");
+    onceSeveral.schedule.weekdays = 0x02 | 0x08;
+    gf::MeetingStore(iniPath()).save({single, several, other, once, onceSeveral});
+
+    Plugin p;
+    p.load(dll);
+    auto onMenu = p.sym<OnMenu>("ts3plugin_onMenuItemEvent");
+    auto shown  = []() {
+        pump(300);
+        QWidget* dlg = findVisible(QStringLiteral("gfMeetingDialog"));
+        CHECK(dlg, "meeting dialog not shown");
+        return dlg;
+    };
+    auto closeDialog = [](QWidget* dlg, const char* button) {
+        if (button)
+            child<QPushButton>(dlg, button)->click();
+        else
+            static_cast<QDialog*>(dlg)->reject();
+        pump(300);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);  // as TS3's event loop would
+    };
+    auto add  = [&]() { onMenu(1, PLUGIN_MENU_TYPE_CHANNEL, 1004, 12); return shown(); };
+    auto expect = [](QWidget* dlg, int days, const char* what) {
+        CHECK(tickedDays(dlg) == days, QStringLiteral("%1: ticked days are %2, expected %3").arg(QString::fromLatin1(what)).arg(tickedDays(dlg)).arg(days));
+    };
+
+    // A new meeting: picking another date moves the prefilled weekday, and that is what gets saved.
+    QWidget* dlg = add();
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday);  // two dates: one of them is not today's weekday
+    expect(dlg, 0x01, "new meeting, date set to a Monday");
+    const QString mondayPreview = child<QLabel>(dlg, "gfPreviewLabel")->text();
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday.addDays(4));
+    expect(dlg, 0x10, "new meeting, date set to a Friday");
+    CHECK(child<QLabel>(dlg, "gfPreviewLabel")->text() != mondayPreview, "preview not updated after another date");
+    child<QLineEdit>(dlg, "gfNameEdit")->setText(QStringLiteral("Friday meeting"));
+    closeDialog(dlg, "gfSaveButton");
+    int saved = 0;
+    for (const gf::Meeting& m : gf::MeetingStore(iniPath()).load())
+        if (m.name == QLatin1String("Friday meeting"))
+            saved = m.schedule.weekdays;
+    CHECK(saved == 0x10, QStringLiteral("saved weekdays are %1 instead of Friday only").arg(saved));
+
+    // Also while the weekday row is hidden.
+    dlg = add();
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday);
+    auto* repeat = child<QComboBox>(dlg, "gfRepeatCombo");
+    repeat->setCurrentIndex(repeat->findText(QStringLiteral("Once")));
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday.addDays(2));
+    repeat->setCurrentIndex(repeat->findText(QStringLiteral("Weekly")));
+    expect(dlg, 0x04, "date set to a Wednesday while the meeting ran once");
+    closeDialog(dlg, nullptr);
+
+    // Days picked by the user stay, even when the date passes over them.
+    dlg = add();
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday);
+    clickDay(dlg, 3);
+    stepDate(dlg, 8);
+    expect(dlg, 0x01 | 0x04, "Monday and Wednesday picked, then another date");
+    closeDialog(dlg, nullptr);
+    dlg = add();
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday);
+    clickDay(dlg, 5);
+    clickDay(dlg, 1);
+    stepDate(dlg, 7);
+    expect(dlg, 0x10, "only Friday picked, then the date stepped over a Friday");
+    closeDialog(dlg, nullptr);
+
+    dlg = add();
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday);
+    child<QCheckBox>(dlg, "gfDay3")->toggle();  // like a screen reader: toggled, but no clicked signal
+    stepDate(dlg, 8);
+    expect(dlg, 0x01 | 0x04, "Wednesday picked without a click, then another date");
+    closeDialog(dlg, nullptr);
+
+    // Only the date's weekday is left, or was ticked by choosing "Weekly": it follows again.
+    dlg = add();
+    child<QDateEdit>(dlg, "gfDateEdit")->setDate(monday);
+    clickDay(dlg, 3);
+    clickDay(dlg, 3);
+    stepDate(dlg, 1);
+    expect(dlg, 0x02, "Wednesday ticked and unticked, then another date");
+    clickDay(dlg, 2);
+    expect(dlg, 0, "no day ticked");
+    auto chooseRepeat = [](QWidget* d, const char* text) {
+        auto* box = child<QComboBox>(d, "gfRepeatCombo");
+        box->setCurrentIndex(box->findText(QString::fromLatin1(text)));
+    };
+    chooseRepeat(dlg, "Once");
+    chooseRepeat(dlg, "Weekly");
+    expect(dlg, 0x02, "no day ticked, then Weekly chosen");
+    stepDate(dlg, 1);
+    expect(dlg, 0x04, "day ticked by choosing Weekly, then another date");
+    closeDialog(dlg, nullptr);
+
+    // Saved meetings: same rule.
+    onMenu(1, PLUGIN_MENU_TYPE_GLOBAL, 1003, 0);
+    pump(400);
+    QWidget* win = findVisible(QStringLiteral("gfSchedulerWindow"));
+    CHECK(win, "scheduler not shown");
+    auto edit = [&](const QString& id) {
+        auto* table = child<QTableWidget>(win, "gfMeetingTable");
+        for (int row = 0; row < table->rowCount(); ++row)
+            if (table->item(row, 0)->data(Qt::UserRole).toString() == id)
+                table->selectRow(row);
+        child<QPushButton>(win, "gfEditButton")->click();
+        return shown();
+    };
+    dlg = edit(single.id);
+    expect(dlg, 0x01, "saved Monday meeting, opened");
+    stepDate(dlg, 1);
+    expect(dlg, 0x02, "saved Monday meeting moved to a Tuesday");
+    closeDialog(dlg, nullptr);
+    dlg = edit(several.id);
+    stepDate(dlg, 8);
+    expect(dlg, 0x01 | 0x04, "saved Monday and Wednesday meeting, then another date");
+    closeDialog(dlg, nullptr);
+    dlg = edit(other.id);
+    stepDate(dlg, 7);
+    expect(dlg, 0x10, "saved Friday meeting, then the date stepped over a Friday");
+    closeDialog(dlg, nullptr);
+    dlg = edit(once.id);
+    chooseRepeat(dlg, "Weekly");
+    expect(dlg, 0x01, "saved one-time meeting on a Monday, switched to Weekly");
+    stepDate(dlg, 1);
+    expect(dlg, 0x02, "the same, then another date");
+    closeDialog(dlg, nullptr);
+    dlg = edit(onceSeveral.id);
+    chooseRepeat(dlg, "Weekly");
+    expect(dlg, 0x02 | 0x08, "one-time meeting that used to run on two days, switched to Weekly");
+    closeDialog(dlg, nullptr);
+
+    child<QPushButton>(win, "gfCloseButton")->click();
+    pump(300);
+    p.unload();
+}
+
 void modeModal(const QString& dll)
 {
     // TS3 opens ts3plugin_configure from its (modal) Options dialog: the scheduler must not open blocked behind it.
@@ -1401,6 +1583,8 @@ int main(int argc, char** argv)
             modeThread(dll);
         else if (mode == QLatin1String("edit"))
             modeEdit(dll);
+        else if (mode == QLatin1String("weekday"))
+            modeWeekday(dll);
         else if (mode == QLatin1String("modal"))
             modeModal(dll);
         else if (mode == QLatin1String("alarm"))
