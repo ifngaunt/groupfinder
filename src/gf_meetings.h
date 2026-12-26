@@ -22,7 +22,7 @@ void gf_meetings_open_scheduler(void);
 void gf_meetings_add_for_channel(uint64 schid, uint64 channelID);
 /* Returns 1 if `keyword` is a meeting hotkey (gf_open_meetings, gf_join_next, gf_cancel_move). */
 int  gf_meetings_handle_hotkey(const char* keyword);
-void gf_meetings_on_connect_status(uint64 schid, int newStatus);
+void gf_meetings_on_connect_status(uint64 schid, int newStatus, unsigned int error);
 /* Returns 1 if `returnCode` belongs to a meeting move (the client should not print the error itself). */
 int  gf_meetings_on_server_error(uint64 schid, const char* errorMessage, unsigned int error, const char* returnCode);
 

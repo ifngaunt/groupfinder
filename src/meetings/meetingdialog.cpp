@@ -53,6 +53,15 @@ QString relative(qint64 secs)
         return QString::fromUtf8("in %1 h").arg((secs + 1800) / 3600);
     return QString::fromUtf8("in %1 days").arg((secs + 43200) / 86400);
 }
+
+// Fills a field that belongs to the picked server or channel, unless the user has changed it.
+void prefill(QLineEdit* edit, QString& filled, const QString& text)
+{
+    if (edit->text() != filled)
+        return;
+    edit->setText(text);
+    filled = edit->text();
+}
 } // namespace
 
 MeetingDialog::MeetingDialog(const Meeting& initial, bool isNew, QWidget* parent) : QDialog(parent), m_initial(initial)
@@ -122,24 +131,33 @@ MeetingDialog::MeetingDialog(const Meeting& initial, bool isNew, QWidget* parent
     m_interval->setRange(1, 52);
     m_interval->setValue(std::max(1, s.interval));
     m_unit = new QLabel(this);
+    m_monthly = new QComboBox(this);
+    m_monthly->setObjectName(QString::fromUtf8("gfMonthlyCombo"));
+    m_monthly->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_monthlyOn = s.monthlyOn;
+    fillMonthly();
     m_everyRow = new QWidget(this);
     auto* everyLayout = new QHBoxLayout(m_everyRow);
     everyLayout->setContentsMargins(0, 0, 0, 0);
     everyLayout->addWidget(new QLabel(QString::fromUtf8("every"), m_everyRow));
     everyLayout->addWidget(m_interval);
     everyLayout->addWidget(m_unit);
+    everyLayout->addWidget(m_monthly);
     everyLayout->addStretch(1);
 
     m_daysRow = new QWidget(this);
     auto* daysLayout = new QHBoxLayout(m_daysRow);
     daysLayout->setContentsMargins(0, 0, 0, 0);
+    // A single day stored with a meeting that isn't weekly is the prefilled one, which was never shown: ignore it.
+    const bool ignoreDays = s.repeat != Repeat::Weekly && !(s.weekdays & (s.weekdays - 1));
     for (int i = 0; i < 7; ++i) {
         m_days[i] = new QCheckBox(QLocale::system().dayName(i + 1, QLocale::ShortFormat), m_daysRow);
         m_days[i]->setObjectName(QString::fromUtf8("gfDay%1").arg(i + 1));
-        m_days[i]->setChecked(s.weekdays & (1u << i));
+        m_days[i]->setChecked(!ignoreDays && (s.weekdays & (1u << i)));
         daysLayout->addWidget(m_days[i]);
     }
     daysLayout->addStretch(1);
+    m_dayFollowsDate = onlyDateDayTicked();
 
     auto* dateTime = new QHBoxLayout;
     dateTime->addWidget(m_date, 1);
@@ -202,16 +220,25 @@ MeetingDialog::MeetingDialog(const Meeting& initial, bool isNew, QWidget* parent
     connect(m_channel, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MeetingDialog::onChannelChanged);
     connect(m_repeat, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MeetingDialog::onRepeatChanged);
     connect(m_name, &QLineEdit::textChanged, this, &MeetingDialog::updatePreview);
-    connect(m_date, &QDateEdit::dateChanged, this, &MeetingDialog::updatePreview);
+    connect(m_date, &QDateEdit::dateChanged, this, &MeetingDialog::onDateChanged);
     connect(m_time, &QTimeEdit::timeChanged, this, &MeetingDialog::updatePreview);
     connect(m_zone, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MeetingDialog::updatePreview);
     connect(m_interval, QOverload<int>::of(&QSpinBox::valueChanged), this, &MeetingDialog::onRepeatChanged);
-    for (QCheckBox* d : m_days)
+    connect(m_monthly, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        m_monthlyOn = MonthlyOn(m_monthly->currentData().toInt());
+        updatePreview();
+    });
+    for (QCheckBox* d : m_days) {
         connect(d, &QCheckBox::toggled, this, &MeetingDialog::updatePreview);
+        connect(d, &QCheckBox::toggled, this, [this] { m_dayFollowsDate = onlyDateDayTicked(); });
+    }
     connect(m_warnRadio, &QRadioButton::toggled, m_warn, &QWidget::setEnabled);
     connect(m_enabled, &QCheckBox::toggled, this, &MeetingDialog::updatePreview);
     m_warn->setEnabled(m_warnRadio->isChecked());
 
+    m_filledName     = suggestedName(initial);
+    m_filledPw       = initial.channelPassword;
+    m_filledNickname = initial.nickname;
     fillServers();
     onRepeatChanged();
     m_name->setFocus();
@@ -249,14 +276,18 @@ void MeetingDialog::onServerChanged()
 {
     QSignalBlocker block(m_channel);
     m_channel->clear();
+    m_storedRow = -1;
     const int tab = m_server->currentData().toInt();
+    QString nickname = m_initial.nickname;
     if (m_server->currentIndex() < 0) {
         // nothing connected and nothing saved
     } else if (tab < 0) {  // saved server that isn't connected: keep the stored channel
         m_channel->addItem(m_initial.channelPath.isEmpty() ? channelDisplayName(m_initial) : m_initial.channelPath,
                            QVariant::fromValue<qulonglong>(m_initial.channelId));
         m_channel->setItemData(0, m_initial.channelPath, kPathRole);
+        m_storedRow = 0;
     } else {
+        const bool    initial = isInitialServer(m_tabs[tab]);  // channel ids and paths mean nothing on another server
         const quint64 schid = m_tabs[tab].schid;
         const quint64 own   = ts3::ownChannel(schid);
         int byId = -1, byPath = -1, byOwn = -1;
@@ -264,34 +295,46 @@ void MeetingDialog::onServerChanged()
             m_channel->addItem(QString(c.depth * 4, QLatin1Char(' ')) + c.name, QVariant::fromValue<qulonglong>(c.id));
             const int row = m_channel->count() - 1;
             m_channel->setItemData(row, c.path, kPathRole);
-            if (c.id == m_initial.channelId)
+            if (initial && c.id == m_initial.channelId)
                 byId = row;
-            if (!m_initial.channelPath.isEmpty() && c.path == m_initial.channelPath)
+            if (initial && !m_initial.channelPath.isEmpty() && c.path == m_initial.channelPath)
                 byPath = row;
             if (c.id == own)
                 byOwn = row;
         }
         const bool stored = m_initial.channelId || !m_initial.channelPath.isEmpty();
-        if (byPath < 0 && byId < 0 && stored && isInitialServer(m_tabs[tab])) {
+        if (byPath < 0 && byId < 0 && stored && initial) {
             // The meeting's channel is gone: keep it until the user picks another one.
             m_channel->insertItem(0, QString::fromUtf8("%1 — not found").arg(m_initial.channelPath.isEmpty() ? channelDisplayName(m_initial) : m_initial.channelPath),
                                   QVariant::fromValue<qulonglong>(m_initial.channelId));
             m_channel->setItemData(0, m_initial.channelPath, kPathRole);
             byPath = 0;
         }
-        m_channel->setCurrentIndex(byPath >= 0 ? byPath : byId >= 0 ? byId : byOwn >= 0 ? byOwn : 0);
-        if (m_nickname->text().isEmpty())
-            m_nickname->setText(m_tabs[tab].nickname);
+        m_storedRow = byPath >= 0 ? byPath : byId;
+        m_channel->setCurrentIndex(m_storedRow >= 0 ? m_storedRow : byOwn >= 0 ? byOwn : 0);
+        if (!initial || nickname.isEmpty())
+            nickname = m_tabs[tab].nickname;
     }
     block.unblock();
+    if (m_nickname->text().isEmpty())
+        m_filledNickname.clear();  // an empty field is filled again
+    prefill(m_nickname, m_filledNickname, nickname);
     onChannelChanged();
 }
 
 void MeetingDialog::onChannelChanged()
 {
     const int tab = m_server->currentData().toInt();
-    if (tab >= 0 && tab < m_tabs.size() && m_channelPw->text().isEmpty() && m_channel->currentIndex() >= 0)
-        m_channelPw->setText(ts3::channelPassword(m_tabs[tab].schid, m_channel->currentData().toULongLong()));
+    const int row = m_channel->currentIndex();
+    QString password;
+    if (row >= 0 && row == m_storedRow)
+        password = m_initial.channelPassword;
+    if (row >= 0 && password.isEmpty() && tab >= 0 && tab < m_tabs.size())
+        password = ts3::channelPassword(m_tabs[tab].schid, m_channel->currentData().toULongLong());
+    if (m_channelPw->text().isEmpty())
+        m_filledPw.clear();  // an empty field is filled again
+    prefill(m_channelPw, m_filledPw, password);
+    prefill(m_name, m_filledName, suggestedName(result()));
     updatePreview();
 }
 
@@ -301,13 +344,48 @@ void MeetingDialog::onRepeatChanged()
     const bool plural = m_interval->value() > 1;
     m_everyRow->setVisible(r != Repeat::Once);
     m_daysRow->setVisible(r == Repeat::Weekly);
+    m_monthly->setVisible(r == Repeat::Monthly);
     m_unit->setText(r == Repeat::Daily ? (plural ? QString::fromUtf8("days") : QString::fromUtf8("day"))
                     : r == Repeat::Weekly ? (plural ? QString::fromUtf8("weeks") : QString::fromUtf8("week"))
                                           : (plural ? QString::fromUtf8("months") : QString::fromUtf8("month")));
-    if (r == Repeat::Weekly && std::none_of(std::begin(m_days), std::end(m_days), [](QCheckBox* d) { return d->isChecked(); }))
+    if (r == Repeat::Weekly && !tickedDays())
         m_days[m_date->date().dayOfWeek() - 1]->setChecked(true);
     updatePreview();
 }
+
+void MeetingDialog::onDateChanged()
+{
+    if (m_dayFollowsDate)
+        for (int i = 0; i < 7; ++i) {
+            QSignalBlocker block(m_days[i]);  // not a choice by the user
+            m_days[i]->setChecked(i == m_date->date().dayOfWeek() - 1);
+        }
+    fillMonthly();
+    updatePreview();
+}
+
+// Offers what fits the picked date. The user's choice stays the same kind and follows the date.
+void MeetingDialog::fillMonthly()
+{
+    const QDate date = m_date->date();
+    QSignalBlocker block(m_monthly);  // not a choice by the user
+    m_monthly->clear();
+    for (MonthlyOn on : monthlyChoices(date))
+        m_monthly->addItem(describeMonthlyOn(date, on), int(on));
+    const int same = m_monthly->findData(int(m_monthlyOn));
+    m_monthly->setCurrentIndex(same >= 0 ? same : 1);  // the other weekday: the fifth Friday is only the last one, day 23 only the fourth
+}
+
+quint8 MeetingDialog::tickedDays() const
+{
+    quint8 days = 0;
+    for (int i = 0; i < 7; ++i)
+        if (m_days[i]->isChecked())
+            days |= quint8(1u << i);
+    return days;
+}
+
+bool MeetingDialog::onlyDateDayTicked() const { return tickedDays() == quint8(1u << (m_date->date().dayOfWeek() - 1)); }
 
 Schedule MeetingDialog::currentSchedule() const
 {
@@ -317,9 +395,8 @@ Schedule MeetingDialog::currentSchedule() const
     s.timeZoneId = m_zone->currentData().toByteArray();
     s.repeat     = Repeat(m_repeat->currentData().toInt());
     s.interval   = m_interval->value();
-    for (int i = 0; i < 7; ++i)
-        if (m_days[i]->isChecked())
-            s.weekdays |= quint8(1u << i);
+    s.weekdays   = tickedDays();
+    s.monthlyOn  = MonthlyOn(m_monthly->currentData().toInt());
     return s;
 }
 
@@ -332,9 +409,14 @@ void MeetingDialog::updatePreview()
         text = s.repeat == Repeat::Weekly ? QString::fromUtf8("Pick at least one weekday.") : QString::fromUtf8("The date or time is incomplete.");
     } else {
         const QDateTime now  = QDateTime::currentDateTimeUtc();
-        const QDateTime next = nextOccurrence(s, now);
+        QDateTime       next = nextOccurrence(s, now);
+        QString         skips;
+        if (next.isValid() && next == m_initial.skippedUtc) {  // saving keeps the skip
+            skips = QString::fromUtf8("%1 is skipped").arg(QLocale::system().toString(next.toLocalTime(), QString::fromUtf8("ddd d MMM")));
+            next  = nextOccurrence(s, next);
+        }
         if (!next.isValid()) {
-            text = QString::fromUtf8("This date is in the past — the meeting will not run.");
+            text = (skips.isEmpty() ? QString::fromUtf8("This date is in the past") : skips) + QString::fromUtf8(" — the meeting will not run.");
         } else {
             const QDateTime local = next.toLocalTime();
             text = QString::fromUtf8("Next: <b>%1</b> your time (%2)")
@@ -342,6 +424,8 @@ void MeetingDialog::updatePreview()
             if (scheduleZone(s) != QTimeZone::systemTimeZone())
                 text += QString::fromUtf8(" — %1 in %2").arg(next.toTimeZone(scheduleZone(s)).toString(QString::fromUtf8("HH:mm")),
                                                              QString::fromUtf8(s.timeZoneId));
+            if (!skips.isEmpty())
+                text += QString::fromUtf8("<br>%1.").arg(skips);
         }
     }
     if (!m_enabled->isChecked())
@@ -350,6 +434,25 @@ void MeetingDialog::updatePreview()
 
     const bool haveChannel = m_channel->currentIndex() >= 0;
     m_save->setEnabled(ok && haveChannel && !m_name->text().trimmed().isEmpty());
+}
+
+void MeetingDialog::renewServer(const ts3::ServerTab& t)
+{
+    if (t.uid.isEmpty() || t.host.isEmpty())
+        return;
+    gf::renewServer(m_initial, t.uid, t.name, t.host, t.port, t.password);
+    for (ts3::ServerTab& tab : m_tabs)
+        if (tab.uid == t.uid) {
+            const QString password = t.password.isEmpty() ? tab.password : t.password;
+            tab          = t;
+            tab.password = password;
+        }
+}
+
+void MeetingDialog::setSkipped(const QDateTime& startUtc)
+{
+    m_initial.skippedUtc = startUtc;
+    updatePreview();
 }
 
 Meeting MeetingDialog::result() const

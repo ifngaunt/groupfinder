@@ -18,17 +18,26 @@ namespace gf {
 namespace {
 enum Column { ColOn, ColName, ColServer, ColChannel, ColRepeats, ColNext, ColCount };
 
-QString nextText(const Meeting& m, const QDateTime& nextUtc)
+QString dateText(const QDateTime& utc, const char* format) { return QLocale::system().toString(utc.toLocalTime(), QString::fromUtf8(format)); }
+
+QString nextText(const Meeting& m, const Occurrence& next)
 {
     if (!m.enabled)
         return QString::fromUtf8("off");
-    if (!nextUtc.isValid())
-        return QString::fromUtf8("—");
-    const qint64 secs = QDateTime::currentDateTimeUtc().secsTo(nextUtc);
-    const QString in  = secs < 3600        ? QString::fromUtf8("in %1 min").arg(std::max<qint64>(1, secs / 60))
+    if (!next.startUtc.isValid())
+        return m.schedule.repeat == Repeat::Once && isValid(m.schedule) ? QString::fromUtf8("over") : QString::fromUtf8("—");
+    const QString skips = QString::fromUtf8("skips ") + dateText(m.skippedUtc, "ddd d MMM");
+    if (isSkipped(m, next.startUtc) && !next.done) {
+        const QDateTime after = nextOccurrence(m.schedule, next.startUtc);
+        return after.isValid() ? skips + QString::fromUtf8(", next ") + dateText(after, "ddd d MMM") : skips;
+    }
+    const qint64 secs = QDateTime::currentDateTimeUtc().secsTo(next.startUtc);
+    const QString in  = next.done          ? QString::fromUtf8("joined early")
+                        : secs < 3600      ? QString::fromUtf8("in %1 min").arg(std::max<qint64>(1, secs / 60))
                         : secs < 36 * 3600 ? QString::fromUtf8("in %1 h").arg((secs + 1800) / 3600)
                                            : QString::fromUtf8("in %1 d").arg((secs + 43200) / 86400);
-    return QString::fromUtf8("%1  ·  %2").arg(QLocale::system().toString(nextUtc.toLocalTime(), QString::fromUtf8("ddd d MMM, HH:mm")), in);
+    const QString text = QString::fromUtf8("%1  ·  %2").arg(dateText(next.startUtc, "ddd d MMM, HH:mm"), in);
+    return m.skippedUtc.isValid() && m.skippedUtc > next.startUtc ? text + QString::fromUtf8(", ") + skips : text;  // a later one
 }
 
 QString repeatText(const Meeting& m)
@@ -48,12 +57,18 @@ SchedulerWindow::SchedulerWindow(MeetingController* controller, QWidget* parent)
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(QString::fromUtf8("Group Finder — Meetings"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    resize(980, 400);
+    resize(1100, 400);
 
     auto* intro = new QLabel(QString::fromUtf8("At each meeting's start you are moved into its channel — or connected to its server in a new tab. "
-                                               "Times are shown in your local time."),
+                                               "Next start is shown in your local time."),
                              this);
     intro->setWordWrap(true);
+
+    m_unread = new QLabel(QString::fromUtf8("<b>Your meetings cannot be read right now, another program may be using the file.</b> "
+                                            "They appear here as soon as it works."),
+                          this);
+    m_unread->setObjectName(QString::fromUtf8("gfUnreadLabel"));
+    m_unread->setWordWrap(true);
 
     m_table = new QTableWidget(0, ColCount, this);
     m_table->setObjectName(QString::fromUtf8("gfMeetingTable"));
@@ -79,12 +94,14 @@ SchedulerWindow::SchedulerWindow(MeetingController* controller, QWidget* parent)
     auto* add = new QPushButton(QString::fromUtf8("Add…"), this);
     m_edit    = new QPushButton(QString::fromUtf8("Edit…"), this);
     m_remove  = new QPushButton(QString::fromUtf8("Remove"), this);
+    m_skip    = new QPushButton(QString::fromUtf8("Skip next"), this);
     m_join    = new QPushButton(QString::fromUtf8("Join now"), this);
     auto* close = new QPushButton(QString::fromUtf8("Close"), this);
     add->setObjectName(QString::fromUtf8("gfAddButton"));
     close->setObjectName(QString::fromUtf8("gfCloseButton"));
     m_edit->setObjectName(QString::fromUtf8("gfEditButton"));
     m_remove->setObjectName(QString::fromUtf8("gfRemoveButton"));
+    m_skip->setObjectName(QString::fromUtf8("gfSkipButton"));
     m_join->setObjectName(QString::fromUtf8("gfJoinNowButton"));
     m_join->setToolTip(QString::fromUtf8("Move to (or connect to) this meeting's channel right now"));
 
@@ -92,12 +109,14 @@ SchedulerWindow::SchedulerWindow(MeetingController* controller, QWidget* parent)
     buttons->addWidget(add);
     buttons->addWidget(m_edit);
     buttons->addWidget(m_remove);
+    buttons->addWidget(m_skip);
     buttons->addStretch(1);
     buttons->addWidget(m_join);
     buttons->addWidget(close);
 
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(intro);
+    layout->addWidget(m_unread);
     layout->addWidget(m_table, 1);
     layout->addWidget(m_empty, 1);
     layout->addLayout(buttons);
@@ -106,6 +125,14 @@ SchedulerWindow::SchedulerWindow(MeetingController* controller, QWidget* parent)
     connect(m_edit, &QPushButton::clicked, this, [this] { m_c->editMeeting(selectedId()); });
     connect(m_table, &QTableWidget::cellDoubleClicked, this, [this] { m_c->editMeeting(selectedId()); });
     connect(m_remove, &QPushButton::clicked, this, &SchedulerWindow::confirmRemove);
+    connect(m_skip, &QPushButton::clicked, this, [this] {
+        const QString id = selectedId();
+        for (const Meeting& m : m_c->meetings())
+            if (m.id == id) {
+                m_c->skipNext(id, !isSkipped(m, m_c->occurrence(id).startUtc));
+                return;
+            }
+    });
     connect(m_join, &QPushButton::clicked, this, [this] { m_c->executeNow(selectedId()); });
     connect(close, &QPushButton::clicked, this, &QDialog::close);
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &SchedulerWindow::updateButtons);
@@ -141,12 +168,13 @@ void SchedulerWindow::refresh()
         on->setCheckState(m.enabled ? Qt::Checked : Qt::Unchecked);
         on->setData(Qt::UserRole, m.id);
         m_table->setItem(row, ColOn, on);
-        const QStringList cells{m.name, m.serverName, channelDisplayName(m), repeatText(m), nextText(m, m_c->nextStart(m.id))};
+        const QStringList cells{m.name, m.serverName, channelDisplayName(m), repeatText(m), nextText(m, m_c->occurrence(m.id))};
         for (int col = ColName; col < ColCount; ++col) {
             auto* item = new QTableWidgetItem(cells[col - ColName]);
             item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-            if (col == ColChannel)
-                item->setToolTip(m.channelPath);
+            const QString full = col == ColChannel ? m.channelPath : item->text();  // it may be cut off
+            // Names come from the server. A tooltip has no plain-text mode: <img> in a name would load a file.
+            item->setToolTip(QString::fromUtf8("<span>%1</span>").arg(full.toHtmlEscaped()));
             if (!m.enabled)
                 item->setForeground(palette().brush(QPalette::Disabled, QPalette::Text));
             m_table->setItem(row, col, item);
@@ -154,8 +182,10 @@ void SchedulerWindow::refresh()
         if (m.id == keep)
             m_table->selectRow(row);
     }
-    m_table->setVisible(!meetings.isEmpty());
-    m_empty->setVisible(meetings.isEmpty());
+    const bool unread = m_c->unread();  // the list then only has what the user has added since
+    m_unread->setVisible(unread);
+    m_table->setVisible(unread || !meetings.isEmpty());
+    m_empty->setVisible(!unread && meetings.isEmpty());
     block.unblock();
     updateButtons();
 }
@@ -175,6 +205,16 @@ void SchedulerWindow::updateButtons()
     m_edit->setEnabled(has);
     m_remove->setEnabled(has);
     m_join->setEnabled(has);
+    bool canSkip = false, skipped = false;
+    for (const Meeting& m : m_c->meetings())
+        if (m.id == selectedId()) {
+            const Occurrence next = m_c->occurrence(m.id);
+            canSkip = m.enabled && next.startUtc.isValid() && !next.done;
+            skipped = canSkip && isSkipped(m, next.startUtc);
+        }
+    m_skip->setEnabled(canSkip);
+    m_skip->setText(skipped ? QString::fromUtf8("Undo skip") : QString::fromUtf8("Skip next"));
+    m_skip->setToolTip(skipped ? QString::fromUtf8("Take part in the skipped date after all") : QString::fromUtf8("Leave out this meeting's next date only"));
 }
 
 void SchedulerWindow::confirmRemove()
@@ -188,6 +228,7 @@ void SchedulerWindow::confirmRemove()
         return;
     auto* box = new QMessageBox(QMessageBox::Question, QString::fromUtf8("Remove meeting"),
                                 QString::fromUtf8("Remove \"%1\"?").arg(name), QMessageBox::Yes | QMessageBox::No, this);
+    box->setTextFormat(Qt::PlainText);
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setAttribute(Qt::WA_QuitOnClose, false);
     connect(box, &QMessageBox::finished, this, [this, id](int result) {

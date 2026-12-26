@@ -36,9 +36,48 @@ private slots:
     void missed_advance() { QCOMPARE(act(meeting(), occ(), 301), int(FireAction::Advance)); }
     void cancelled_advance()
     {
-        Occurrence o = occ();
-        o.cancelled  = true;
-        QCOMPARE(act(meeting(Action::WarnThenMove), o, 1), int(FireAction::Advance));
+        Meeting m    = meeting(Action::WarnThenMove);
+        m.skippedUtc = S;
+        QCOMPARE(act(m, occ(), 1), int(FireAction::Advance));
+        QCOMPARE(act(m, occ(), -60), int(FireAction::None));  // and no warning
+    }
+    void anotherStartSkipped_execute()
+    {
+        Meeting m    = meeting(Action::WarnThenMove);
+        m.skippedUtc = S.addDays(7);
+        QCOMPARE(act(m, occ(), -60), int(FireAction::ShowWarning));
+        QCOMPARE(act(m, occ(), 0), int(FireAction::Execute));
+        QVERIFY(!gf::isSkipped(m, S));
+        QVERIFY(gf::isSkipped(m, S.addDays(7)));
+        QVERIFY(!gf::isSkipped(meeting(), QDateTime()));  // no skip, no start
+    }
+    void oldSkips()
+    {
+        Meeting m             = meeting();
+        m.schedule.startDate  = S.date();
+        m.schedule.time       = S.time();
+        m.schedule.timeZoneId = "UTC";
+        m.schedule.repeat     = gf::Repeat::Daily;
+        auto kept = [](Meeting x, const QDateTime& skipped, const QDateTime& now) {
+            x.skippedUtc = skipped;
+            gf::dropOldSkip(x, now);
+            return x.skippedUtc == skipped;
+        };
+        const QDateTime skipped = S.addDays(1);
+        QVERIFY(kept(m, skipped, S));
+        QVERIFY(kept(m, skipped, skipped.addSecs(1800)));  // "Join next" still has to know it
+        QVERIFY(!kept(m, skipped, skipped.addSecs(1801)));
+        QVERIFY(!kept(m, skipped.addSecs(60), S));  // no such start
+        QVERIFY(!kept(m, S.addDays(-1), S.addDays(-2)));  // before the first date
+        Meeting later = m;
+        later.schedule.time = later.schedule.time.addSecs(3600);
+        QVERIFY(!kept(later, skipped, S));
+        Meeting weekly = m;
+        weekly.schedule.repeat   = gf::Repeat::Weekly;
+        weekly.schedule.weekdays = quint8(1u << (skipped.date().dayOfWeek() - 1));
+        QVERIFY(kept(weekly, skipped, S));
+        weekly.schedule.weekdays = quint8(1u << (S.date().dayOfWeek() - 1));
+        QVERIFY(!kept(weekly, skipped, S));
     }
     void done_advance()
     {

@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QTimer>
@@ -15,9 +16,11 @@ WarnPopup::WarnPopup(const Meeting& m, const QDateTime& startUtc, QWidget* paren
 {
     setObjectName(QString::fromUtf8("gfWarnPopup"));
     setAttribute(Qt::WA_DeleteOnClose);
+    setAttribute(Qt::WA_ShowWithoutActivating);  // the user may be typing in TeamSpeak
     setWindowTitle(QString::fromUtf8("Meeting starting soon"));
 
-    auto* title = new QLabel(m.name.toHtmlEscaped(), this);
+    auto* title = new QLabel(m.name, this);
+    title->setTextFormat(Qt::PlainText);  // a name with < or & is shown as it is
     QFont tf = title->font();
     tf.setPointSizeF(tf.pointSizeF() * 1.35);
     tf.setBold(true);
@@ -35,11 +38,14 @@ WarnPopup::WarnPopup(const Meeting& m, const QDateTime& startUtc, QWidget* paren
     auto* hint = new QLabel(QString::fromUtf8("You will be moved automatically when the countdown ends."), this);
     hint->setWordWrap(true);
 
+    auto* dontMove = new QPushButton(QString::fromUtf8("Don't move me"), this);  // first for the Tab key too
     auto* moveNow  = new QPushButton(QString::fromUtf8("Move now"), this);
-    auto* dontMove = new QPushButton(QString::fromUtf8("Don't move me"), this);
     moveNow->setObjectName(QString::fromUtf8("gfMoveNowButton"));
     dontMove->setObjectName(QString::fromUtf8("gfDontMoveButton"));
-    moveNow->setDefault(true);
+    // No default button, and the first click into the window focuses none: a stray Enter or space must not move the user.
+    moveNow->setAutoDefault(false);
+    dontMove->setAutoDefault(false);
+    setFocus();
     connect(moveNow, &QPushButton::clicked, this, [this] { emit moveNowClicked(); });
     connect(dontMove, &QPushButton::clicked, this, [this] { emit dontMoveClicked(); });
 
@@ -68,10 +74,46 @@ WarnPopup::WarnPopup(const Meeting& m, const QDateTime& startUtc, QWidget* paren
     updateCountdown();
 }
 
-void WarnPopup::showEvent(QShowEvent* e)
+// TeamSpeak's Options and other application-modal dialogs block every window that does not belong to them. The user must
+// be able to refuse the move all the same, so the warning belongs to such a dialog while it is open.
+bool WarnPopup::event(QEvent* e)
 {
-    QDialog::showEvent(e);
-    QApplication::alert(this);  // flash the taskbar entry if TeamSpeak is in the background
+    if (e->type() == QEvent::WindowBlocked)  // later: Qt is still telling its other windows
+        QMetaObject::invokeMethod(this, &WarnPopup::joinModalDialog, Qt::QueuedConnection);
+    return QDialog::event(e);
+}
+
+void WarnPopup::joinModalDialog()
+{
+    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    if (!dialog || dialog == parentWidget() || !isVisible())
+        return;
+    moveTo(dialog);
+    connect(dialog, &QDialog::finished, this, [this] {  // before it is deleted, and the warning with it
+        if (isVisible())
+            moveTo(nullptr);
+    });
+}
+
+void WarnPopup::moveTo(QWidget* parent)
+{
+    const QPoint at = pos();
+    if (parentWidget())
+        parentWidget()->disconnect(this);
+    setParent(parent, windowFlags());
+    move(at);
+    show();
+}
+
+void WarnPopup::keyPressEvent(QKeyEvent* e)
+{
+    if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+        e->accept();
+        if (auto* button = qobject_cast<QPushButton*>(focusWidget()))  // the user went there with the Tab key
+            button->click();
+        return;
+    }
+    QDialog::keyPressEvent(e);
 }
 
 void WarnPopup::updateCountdown()
