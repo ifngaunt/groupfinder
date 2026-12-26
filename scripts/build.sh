@@ -15,7 +15,7 @@ CMD=${1:-build}
 shift || true
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DIST="$REPO/dist"
-HARNESS_MODES_ALL="lifecycle execute warn thread screenshots edit weekday modal alarm query limits unicode numeric midsession unload"
+HARNESS_MODES_ALL="lifecycle execute warn thread screenshots edit weekday modal alarm query limits unicode numeric midsession password name server connect retry retrystop retrybusy retryjoin joinonce early skip skipkept skipdialog clients late renew monthly tabs focus match matchwindows missing switch servers subscribe sound drafts serverid grouplist joinuser help unsaved unload silent silenttab twoservers lostmove lostcancel lostjoin editkept sameserver sametab locked twotabs alarmlocked manytabs crowded earlylist owndialogs warnblocked markup"
 
 winenv() { (cd /mnt/c && cmd.exe /c "echo %$1%" 2>/dev/null | tr -d '\r'); }
 die() { echo "build.sh: $*" >&2; exit 1; }
@@ -34,9 +34,9 @@ VCVARS_W="$VS_W\\VC\\Auxiliary\\Build\\vcvars64.bat"
 
 version() { sed -n 's/^project(groupfinder VERSION \([0-9.]*\).*/\1/p' "$REPO/CMakeLists.txt"; }
 
-# Run a batch script (lines passed as args) on Windows after vcvars64 + Qt on PATH.
+# Run a batch script (lines passed as args) on Windows after vcvars64 + Qt on PATH. BAT = its name, for parallel runs.
 run_bat() {
-  local bat="$ROOT/run.bat"
+  local bat="$ROOT/${BAT:-run}.bat"
   {
     echo '@echo off'
     echo "call \"$VCVARS_W\" >nul || exit /b 1"
@@ -90,23 +90,33 @@ do_test() {
   [ "$st" -eq 0 ] || die "unit tests failed"
 }
 
+# One mode in its own process; prints its result lines.
+harness_mode() {
+  local m=$1 st=0 log="$ROOT/shots/harness-$1.log"
+  BAT="harness-$m" run_bat "set \"QT_QPA_PLATFORM=offscreen\"" "set \"QT_QPA_FONTDIR=$ROOT_W\\fonts\"" \
+          "\"$ROOT_W\\build\\gf_harness.exe\" \"$ROOT_W\\build\\groupfinder.dll\" $m \"$ROOT_W\\shots\"" >/dev/null </dev/null || st=1
+  if [ -f "$log" ]; then
+    tr -d '\r' < "$log" | grep -E 'HARNESS|\[qt:[1-3]\]' || true
+    grep -q HARNESS "$log" || { echo "harness $m: no result line (crash?)"; st=1; }
+  else
+    echo "harness $m: no log (crashed before start?)"; st=1
+  fi
+  [ "$st" -eq 0 ] || touch "$ROOT/shots/failed-$m"
+}
+
 do_harness() {
-  local modes=${*:-$HARNESS_MODES_ALL} m st=0
+  local modes=${*:-$HARNESS_MODES_ALL} m
   rm -rf "$ROOT/shots" "$ROOT/fonts" && mkdir -p "$ROOT/shots" "$ROOT/fonts"
   # The offscreen platform draws with the first font it finds, so give it Segoe UI only.
   cp /mnt/c/Windows/Fonts/segoeui{,b,i,z}.ttf "$ROOT/fonts/" || die "Segoe UI not found in C:\\Windows\\Fonts"
+  # The modes share nothing but the output folder, so several run at once (GF_JOBS, default 8).
   for m in $modes; do
-    run_bat "set \"QT_QPA_PLATFORM=offscreen\"" "set \"QT_QPA_FONTDIR=$ROOT_W\\fonts\"" \
-            "\"$ROOT_W\\build\\gf_harness.exe\" \"$ROOT_W\\build\\groupfinder.dll\" $m \"$ROOT_W\\shots\"" >/dev/null || st=1
-    if [ -f "$ROOT/shots/harness-$m.log" ]; then
-      tr -d '\r' < "$ROOT/shots/harness-$m.log" | grep -E 'HARNESS|\[qt:[1-3]\]' || true
-      grep -q HARNESS "$ROOT/shots/harness-$m.log" || echo "harness $m: no result line (crash?)"
-    else
-      echo "harness $m: no log (crashed before start?)"; st=1
-    fi
+    while [ "$(jobs -rp | wc -l)" -ge "${GF_JOBS:-8}" ]; do wait -n || true; done
+    harness_mode "$m" &
   done
+  wait
   mkdir -p "$DIST/shots" && cp "$ROOT"/shots/* "$DIST/shots/" 2>/dev/null || true
-  [ "$st" -eq 0 ] || die "harness failed"
+  for m in $modes; do [ ! -e "$ROOT/shots/failed-$m" ] || die "harness failed: $(cd "$ROOT/shots" && echo failed-*)"; done
 }
 
 do_package() {

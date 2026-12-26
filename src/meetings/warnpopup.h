@@ -20,9 +20,12 @@ signals:
     void dontMoveClicked();
 
 protected:
-    void showEvent(QShowEvent* e) override;
+    bool event(QEvent* e) override;
+    void keyPressEvent(QKeyEvent* e) override;
 
 private:
+    void joinModalDialog();
+    void moveTo(QWidget* parent);
     void updateCountdown();
 
     QDateTime m_startUtc;

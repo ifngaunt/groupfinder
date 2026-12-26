@@ -4,21 +4,28 @@
 
 namespace gf {
 
+bool sameName(const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) == 0; }
+
+void sortByName(QVector<GroupInfo>& groups)
+{
+    std::stable_sort(groups.begin(), groups.end(), [](const GroupInfo& a, const GroupInfo& b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+}
+
 QVector<GroupInfo> mergeGroupsByName(const QVector<QPair<quint64, QString>>& raw)
 {
     QVector<GroupInfo> out;
     for (const auto& p : raw) {
         auto it = std::find_if(out.begin(), out.end(), [&](const GroupInfo& g) { return g.name == p.second; });
         if (it == out.end())
-            out.append(GroupInfo{p.second, {p.first}});
+            out.append(GroupInfo{p.second, {p.first}, {}});
         else if (!it->ids.contains(p.first))
             it->ids.append(p.first);
     }
     for (GroupInfo& g : out)
         std::sort(g.ids.begin(), g.ids.end());
-    std::stable_sort(out.begin(), out.end(), [](const GroupInfo& a, const GroupInfo& b) {
-        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
-    });
+    sortByName(out);
     return out;
 }
 
@@ -34,14 +41,24 @@ QVector<quint64> parseGroupCsv(const QString& csv)
     return out;
 }
 
-bool clientMatches(const QVector<quint64>& clientGroups, const QVector<QVector<quint64>>& required)
+bool clientMatches(const QVector<quint64>& clientGroups, const QVector<QVector<quint64>>& required, bool any)
 {
     if (required.isEmpty())
         return false;
-    for (const auto& anyOf : required)
-        if (std::none_of(anyOf.begin(), anyOf.end(), [&](quint64 id) { return clientGroups.contains(id); }))
-            return false;
-    return true;
+    for (const auto& anyOf : required) {
+        const bool in = std::any_of(anyOf.begin(), anyOf.end(), [&](quint64 id) { return clientGroups.contains(id); });
+        if (in == any)
+            return any;  // any: the first hit decides; all: the first miss
+    }
+    return !any;
+}
+
+QString describeGroups(const QStringList& names, bool any)
+{
+    const QString list = names.join(QString::fromUtf8(", "));
+    if (names.size() < 2)
+        return list;
+    return (any ? QString::fromUtf8("any of ") : QString::fromUtf8("all of ")) + list;
 }
 
 QStringList splitQueryTokens(const QString& query, QVector<bool>* quoted)
@@ -79,7 +96,9 @@ QString buildQuery(const QVector<GroupInfo>& ticked)
 {
     QStringList parts;
     for (const GroupInfo& g : ticked) {
-        if (g.name.contains(QLatin1Char('"')) || g.name.isEmpty())
+        if (!g.token.isEmpty())
+            parts << g.token;
+        else if (g.name.contains(QLatin1Char('"')) || g.name.isEmpty())
             parts << (g.ids.isEmpty() ? QString() : QString::number(g.ids.first()));
         else
             parts << QLatin1Char('"') + g.name + QLatin1Char('"');
@@ -88,12 +107,17 @@ QString buildQuery(const QVector<GroupInfo>& ticked)
     return parts.join(QLatin1Char(' '));
 }
 
-QVector<int> resolveQuery(const QString& query, const QVector<GroupInfo>& groups, QStringList* unresolved)
+QVector<int> resolveQuery(const QString& query, QVector<GroupInfo>& groups, QStringList* unresolved)
 {
     QVector<int> out;
-    auto add = [&](int idx) {
-        if (!out.contains(idx))
-            out.append(idx);
+    const int listed = groups.size();
+    // The entry for exactly these IDs, a new one if there is none.
+    auto entry = [&](const GroupInfo& wanted) {
+        for (int i = 0; i < groups.size(); ++i)
+            if (groups[i].ids == wanted.ids)
+                return i;
+        groups.append(wanted);
+        return groups.size() - 1;
     };
     QVector<bool> quoted;
     const QStringList tokens = splitQueryTokens(query, &quoted);
@@ -105,22 +129,37 @@ QVector<int> resolveQuery(const QString& query, const QVector<GroupInfo>& groups
             isNumber = false;  // a quoted number is a name first
         QVector<int> hits;
         if (isNumber && id > 0) {
-            for (int i = 0; i < groups.size(); ++i)
+            for (int i = 0; i < listed; ++i)
                 if (groups[i].ids.contains(id))
                     hits << i;
         } else {
-            for (int i = 0; i < groups.size(); ++i)
+            for (int i = 0; i < listed; ++i)
                 if (groups[i].name == tok)
                     hits << i;
             if (hits.isEmpty())
-                for (int i = 0; i < groups.size(); ++i)
-                    if (groups[i].name.compare(tok, Qt::CaseInsensitive) == 0)
+                for (int i = 0; i < listed; ++i)
+                    if (sameName(groups[i].name, tok))
                         hits << i;
         }
-        if (hits.isEmpty() && unresolved)
-            unresolved->append(tok);
-        for (int h : hits)
-            add(h);
+        if (hits.isEmpty()) {
+            if (unresolved)
+                unresolved->append(tok);
+            continue;
+        }
+        GroupInfo meant = groups[hits.first()];
+        if (isNumber && id > 0) {
+            meant = GroupInfo{meant.name + QString::fromUtf8(", only ID ") + QString::number(id), {id}, QString::number(id)};
+        } else if (hits.size() > 1) {
+            for (int h : hits.mid(1)) {
+                meant.name += QString::fromUtf8(" or ") + groups[h].name;
+                meant.ids += groups[h].ids;
+            }
+            std::sort(meant.ids.begin(), meant.ids.end());
+            meant.token = QLatin1Char('"') + tok + QLatin1Char('"');
+        }
+        const int idx = entry(meant);
+        if (!out.contains(idx))
+            out.append(idx);
     }
     return out;
 }

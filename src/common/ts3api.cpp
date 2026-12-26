@@ -119,10 +119,19 @@ QString channelName(quint64 schid, quint64 channelId)
     return take(s);
 }
 
-void requestServerGroups(quint64 schid)
+bool hasUnsubscribedChannels(quint64 schid)
 {
-    if (F)
-        F->requestServerGroupList(schid, nullptr);
+    uint64* ids = nullptr;
+    if (!F || F->getChannelList(schid, &ids) != ERROR_ok || !ids)
+        return false;
+    const quint64 own = ownChannel(schid);
+    bool found = false;
+    for (size_t i = 0; ids[i] && !found; ++i) {
+        int subscribed = 0;
+        found = ids[i] != own && F->getChannelVariableAsInt(schid, ids[i], CHANNEL_FLAG_ARE_SUBSCRIBED, &subscribed) == ERROR_ok && !subscribed;
+    }
+    F->freeMemory(ids);
+    return found;
 }
 
 QVector<ChannelEntry> channels(quint64 schid)
@@ -229,6 +238,17 @@ quint64 ownChannel(quint64 schid)
     return ch;
 }
 
+quint64 channelOf(quint64 schid, const ClientEntry& user)
+{
+    char* uid = nullptr;
+    uint64 ch = 0;
+    // The server gives the client ID of somebody who left to somebody else.
+    if (!F || F->getClientVariableAsString(schid, user.clid, CLIENT_UNIQUE_IDENTIFIER, &uid) != ERROR_ok || take(uid) != user.uid ||
+        F->getChannelOfClient(schid, user.clid, &ch) != ERROR_ok)
+        return 0;
+    return ch;
+}
+
 bool moveSelf(quint64 schid, quint64 channelId, const QString& password, QByteArray* returnCode)
 {
     anyID me = 0;
@@ -245,8 +265,9 @@ bool moveSelf(quint64 schid, quint64 channelId, const QString& password, QByteAr
     return true;
 }
 
-quint64 connectNewTab(const Meeting& m)
+quint64 connectNewTab(const Meeting& m, bool keepCurrent, unsigned int* error)
 {
+    *error = ERROR_undefined;
     if (!F)
         return 0;
     const QByteArray label   = m.serverName.toUtf8();
@@ -257,13 +278,37 @@ quint64 connectNewTab(const Meeting& m)
     const QByteArray cpw     = m.channelPassword.toUtf8();
     uint64 schid = 0;
     // Empty strings = TS3 defaults for profiles, identity, one-time key and phonetic name.
-    const unsigned int err = F->guiConnect(PLUGIN_CONNECT_TAB_NEW_IF_CURRENT_CONNECTED, label.constData(), address.constData(),
+    const unsigned int err = F->guiConnect(keepCurrent ? PLUGIN_CONNECT_TAB_NEW : PLUGIN_CONNECT_TAB_NEW_IF_CURRENT_CONNECTED, label.constData(), address.constData(),
                                            spw.constData(), nick.constData(), channel.constData(), cpw.constData(),
                                            "", "", "", "", "", "", "", &schid);
+    if (err != ERROR_ok)
+        *error = err;
     return err == ERROR_ok ? schid : 0;
 }
 
+QString errorText(unsigned int error)
+{
+    char* s = nullptr;
+    const QString text = F && F->getErrorMessage(error, &s) == ERROR_ok ? take(s) : QString();
+    return text.isEmpty() ? QString::fromUtf8("error %1").arg(error) : text;
+}
+
 quint64 currentServer() { return F ? F->getCurrentServerConnectionHandlerID() : 0; }
+
+quint64 connectedTab()
+{
+    const quint64 cur = currentServer();
+    if (serverTab(cur))
+        return cur;
+    const auto tabs = connectedServers();
+    return tabs.isEmpty() ? 0 : tabs.first().schid;
+}
+
+int tabStatus(quint64 schid)
+{
+    int status = STATUS_DISCONNECTED;
+    return F && F->getConnectionStatus(schid, &status) == ERROR_ok ? status : -1;
+}
 
 void print(quint64 schid, const QString& text)
 {

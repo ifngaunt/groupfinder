@@ -68,9 +68,9 @@ int gf_meetings_handle_hotkey(const char* keyword)
     return 1;
 }
 
-void gf_meetings_on_connect_status(uint64 schid, int newStatus)
+void gf_meetings_on_connect_status(uint64 schid, int newStatus, unsigned int error)
 {
-    post([schid, newStatus](gf::MeetingController* c) { c->onConnectStatus(schid, newStatus); });
+    post([schid, newStatus, error](gf::MeetingController* c) { c->onConnectStatus(schid, newStatus, error); });
 }
 
 int gf_meetings_on_server_error(uint64 schid, const char* errorMessage, unsigned int error, const char* returnCode)

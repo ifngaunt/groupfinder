@@ -5,9 +5,10 @@
  *
  * Alarm configuration uses the same token syntax and matching logic as /findgroup:
  *   - Tokens may be server-group IDs or names (names can be quoted; a quoted number is a name first)
- *   - AND across tokens, OR across IDs that match a single name token
+ *   - AND across tokens, or OR after the unquoted first word any; OR across IDs that match a single name token
  *   - /findgroup alarm set "Head Administrator" "Guest"  -> both groups required
  *   - /findgroup alarm set 62 13                          -> both IDs required
+ *   - /findgroup alarm set any "Admin" "Moderator"        -> one of the groups is enough
  */
 
 #if defined(WIN32) || defined(__WIN32__) || defined(_WIN32)
@@ -54,11 +55,12 @@ static struct TS3Functions ts3Functions;
 static char* pluginID = NULL; /* set by ts3plugin_registerPluginID() */
 
 /* ------------------------------ Group cache ------------------------------ */
-#define MAX_GROUPS 256
+#define MAX_GROUPS 2048 /* large servers have hundreds; the windows list them all, so an alarm must know them, too */
 
 typedef struct {
     uint64 id;
     char   name[128];
+    int    listed; /* part of the list that is arriving */
 } GroupEntry;
 
 typedef struct {
@@ -68,12 +70,13 @@ typedef struct {
     int ready;
 } GroupCache;
 
-/* One cache per server tab: alarms and /findgroup name lookups on every tab need their own server's groups. */
-#define MAX_CACHED_SERVERS 8
-static GroupCache g_caches[MAX_CACHED_SERVERS];
+/* One cache per server tab: alarms and /findgroup name lookups on every tab need their own server's groups. With more
+ * tabs than this, the first one loses its list, and its alarm by group name misses people until the list is back. */
+#define MAX_SERVERS 32
+static GroupCache g_caches[MAX_SERVERS];
 
 static GroupCache* cache_for(uint64 schid) {
-    for (int i = 0; i < MAX_CACHED_SERVERS; ++i)
+    for (int i = 0; i < MAX_SERVERS; ++i)
         if (g_caches[i].schid == schid) return &g_caches[i];
     return NULL;
 }
@@ -81,7 +84,7 @@ static GroupCache* cache_for(uint64 schid) {
 /* Start an empty cache for schid (reusing its slot, a free one, or the first one if all are taken). */
 static GroupCache* cache_reset(uint64 schid) {
     GroupCache* c = cache_for(schid);
-    for (int i = 0; !c && i < MAX_CACHED_SERVERS; ++i)
+    for (int i = 0; !c && i < MAX_SERVERS; ++i)
         if (g_caches[i].schid == 0) c = &g_caches[i];
     if (!c) c = &g_caches[0];
     c->schid = schid; c->count = 0; c->ready = 0;
@@ -100,12 +103,25 @@ static void cache_add(uint64 schid, uint64 sgid, const char* name) {
     for (size_t i = 0; i < c->count; ++i)
         if (c->items[i].id == sgid) { /* refresh renamed groups */
             _strcpy(c->items[i].name, sizeof(c->items[i].name), name ? name : "");
+            c->items[i].listed = 1;
             return;
         }
     if (c->count >= MAX_GROUPS) return;
     c->items[c->count].id = sgid;
+    c->items[c->count].listed = 1;
     _strcpy(c->items[c->count].name, sizeof(c->items[c->count].name), name ? name : "");
     c->count++;
+}
+
+/* The list is complete: groups that were not in it any more have been deleted on the server. */
+static void cache_finish(uint64 schid) {
+    GroupCache* c = cache_for(schid);
+    size_t kept = 0;
+    if (!c) return;
+    for (size_t i = 0; i < c->count; ++i)
+        if (c->items[i].listed) { c->items[kept] = c->items[i]; c->items[kept++].listed = 0; }
+    c->count = kept;
+    c->ready = 1;
 }
 
 /* The cache for schid if its group list has fully arrived, else NULL. */
@@ -114,10 +130,64 @@ static const GroupCache* ready_cache(uint64 schid) {
     return (c && c->ready) ? c : NULL;
 }
 
-/* Ask TS3 for schid's group list; it arrives through ts3plugin_onServerGroupList*Event. */
+/* Requests for the group list, one entry per server tab. They have a return code of their own, so a refusal can be told
+ * from the errors of other requests. Also used by the Qt windows, so every access is locked. */
+typedef struct {
+    uint64 schid;     /* 0 = free */
+    char   code[128]; /* return code of the last request */
+    int    waiting;   /* its answer is still due */
+    int    problem;   /* GF_LIST_*: why there is no list, 0 = not known (yet) */
+} ListRequest;
+
+static ListRequest g_requests[MAX_SERVERS];
+static SRWLOCK     g_request_lock = SRWLOCK_INIT;
+
+static ListRequest* list_request_locked(uint64 schid) {
+    for (int i = 0; i < MAX_SERVERS; ++i)
+        if (g_requests[i].schid == schid) return &g_requests[i];
+    return NULL;
+}
+
+/* The tab is on another server now, or on none. */
+static void list_request_forget(uint64 schid) {
+    AcquireSRWLockExclusive(&g_request_lock);
+    ListRequest* r = list_request_locked(schid);
+    if (r) memset(r, 0, sizeof(*r));
+    ReleaseSRWLockExclusive(&g_request_lock);
+}
+
+/* The list is here. The return code stays, its "ok" is still to come. */
+static void list_request_done(uint64 schid) {
+    AcquireSRWLockExclusive(&g_request_lock);
+    ListRequest* r = list_request_locked(schid);
+    if (r) r->waiting = r->problem = 0;
+    ReleaseSRWLockExclusive(&g_request_lock);
+}
+
+static int list_problem(uint64 schid) {
+    AcquireSRWLockShared(&g_request_lock);
+    const ListRequest* r = list_request_locked(schid);
+    int problem = r ? r->problem : 0;
+    ReleaseSRWLockShared(&g_request_lock);
+    return problem;
+}
+
+/* Ask TS3 for schid's group list, unless an answer is still due. It arrives through ts3plugin_onServerGroupList*Event;
+ * groups_failed() is called if it does not. */
 static void request_groups(uint64 schid) {
-    if (!cache_for(schid)) cache_reset(schid);
-    ts3Functions.requestServerGroupList(schid, NULL);
+    char code[128] = {0};
+    ts3Functions.createReturnCode(pluginID, code, sizeof(code));
+    AcquireSRWLockExclusive(&g_request_lock);
+    ListRequest* r = list_request_locked(schid);
+    if (!r) r = list_request_locked(0);
+    if (!r) r = &g_requests[0];
+    if (r->schid != schid) { memset(r, 0, sizeof(*r)); r->schid = schid; }
+    int due = r->waiting;
+    if (!due) { r->waiting = 1; _strcpy(r->code, sizeof(r->code), code); }
+    ReleaseSRWLockExclusive(&g_request_lock);
+    if (due) return;
+    gf_query_on_groups_requested(schid); /* first: the answer may come at once, on another thread */
+    ts3Functions.requestServerGroupList(schid, code);
 }
 
 static const char* resolve_group_name_by_id(uint64 schid, uint64 sgid) {
@@ -128,7 +198,7 @@ static const char* resolve_group_name_by_id(uint64 schid, uint64 sgid) {
     return NULL;
 }
 
-/* case-insensitive strcmp */
+/* strcmp that ignores the case of ASCII letters, for the words of a command. Group names: gf_query_same_name(). */
 static int icmp(const char* a, const char* b) {
     while (*a && *b) {
         int da = tolower((unsigned char)*a++), db = tolower((unsigned char)*b++);
@@ -157,13 +227,25 @@ typedef struct {
     int m;
 } GroupSet;
 
-static int client_matches_sets(const char* csv, const GroupSet* sets, int sN) {
+/* As many tokens as fit into a saved query, none of them may be dropped */
+#define MAX_SETS (GF_ALARM_QUERY_SIZE / 2)
+
+/* any: one of the sets is enough. Same rules as clientMatches() in src/query/groupquery.cpp. */
+static int client_matches_sets(const char* csv, const GroupSet* sets, int sN, int any) {
+    if (sN <= 0) return 0;
     for (int s = 0; s < sN; ++s) {
         int ok = 0;
         for (int j = 0; j < sets[s].m; ++j)
             if (csv_contains_id(csv, sets[s].ids[j])) { ok = 1; break; }
-        if (!ok) return 0;
+        if (ok == any) return any;
     }
+    return !any;
+}
+
+/* Is this token the word any or all, which says how the groups after it are combined? In quotes it is a group. */
+static int token_is_mode(const char* tok, int quoted, int* any) {
+    if (quoted || (icmp(tok, "any") != 0 && icmp(tok, "all") != 0)) return 0;
+    *any = icmp(tok, "any") == 0;
     return 1;
 }
 
@@ -227,9 +309,10 @@ static int token_is_id(uint64 schid, const char* tok, int quoted, uint64* id) {
     return 1;
 }
 
-/* Build GroupSet[] from tokens using the same logic as /findgroup */
-static int build_groupsets_from_tokens(uint64 schid, char** tokens, const char* quoted, int tokc, GroupSet* sets_out, int max_sets) {
-    int sN = 0;
+/* Build GroupSet[] from tokens using the same logic as /findgroup. Returns -1 if a name cannot be looked up without the
+ * group list and -2 if a group does not exist; with any, such a group is left out, and only none at all is an error. */
+static int build_groupsets_from_tokens(uint64 schid, char** tokens, const char* quoted, int tokc, int any, GroupSet* sets_out, int max_sets) {
+    int sN = 0, no_list = 0;
     for (int i = 0; i < tokc && sN < max_sets; ++i) {
         const char* tok = tokens[i];
         if (!tok || !*tok) continue;
@@ -241,39 +324,66 @@ static int build_groupsets_from_tokens(uint64 schid, char** tokens, const char* 
             gs.name = nm ? nm : tok;
         } else {
             const GroupCache* gc = ready_cache(schid);
-            if (!gc) return -1;
+            if (!gc) {
+                if (!any) return -1;
+                no_list = 1;
+                continue;
+            }
             int added_exact = 0;
             for (size_t k=0; k<gc->count && gs.m<16; ++k)
                 if (strcmp(gc->items[k].name, tok) == 0)
                     gs.ids[gs.m++] = gc->items[k].id, added_exact = 1;
             if (!added_exact)
                 for (size_t k=0; k<gc->count && gs.m<16; ++k)
-                    if (icmp(gc->items[k].name, tok) == 0)
+                    if (gf_query_same_name(gc->items[k].name, tok))
                         gs.ids[gs.m++] = gc->items[k].id;
-            if (gs.m == 0) return -2;
+            if (gs.m == 0) {
+                if (any) continue;
+                return -2;
+            }
             gs.name = tok;
         }
         sets_out[sN++] = gs;
     }
-    return sN;
+    return sN ? sN : no_list ? -1 : -2;
 }
 
 /* ------------------------------ Alarm state + persistence ------------------------------ */
-/* One alarm config per server tab (schid), loaded from "<configPath>/<serverName>_alarm.cfg" on connect.
+/* One alarm config per server tab (schid), loaded on connect from "<configPath>/groupfinder_alarm_<unique ID>.cfg".
  * Accessed from TS3's callback threads and from the Qt alarm window, so every access goes through
  * alarm_get()/alarm_put() which copy under g_alarm_lock; file I/O and TS3 calls happen outside the lock. */
-#define MAX_ALARM_SLOTS 16
-
 typedef struct {
     uint64        schid; /* 0 = free */
     GfAlarmConfig cfg;
+    int           told;   /* TOLD_*: what the user already knows about this cfg */
+    int           unread; /* the file is there but could not be read yet: cfg is empty and must not be saved */
 } AlarmSlot;
 
-static AlarmSlot g_alarms[MAX_ALARM_SLOTS];
+enum { TOLD_MISSING = 1, TOLD_NO_LIST = 2 };
+
+static AlarmSlot g_alarms[MAX_SERVERS];
 static SRWLOCK   g_alarm_lock = SRWLOCK_INIT;
 static char      g_default_wav[PATH_BUFSIZE] = {0};
 
-/* Make "<configPath>/<serverName>_alarm.cfg" (serverName sanitized) */
+/* "<configPath>/groupfinder_alarm_<unique ID>.cfg". The ID is written in hex: it is base64, which contains '/', and IDs
+ * that differ only in upper and lower case would be one file on Windows. Returns 0 if the server has no usable ID. */
+#define MAX_UID 64
+
+static int make_cfg_path_for_id(uint64 schid, char* out, size_t outsz) {
+    char cfgDir[PATH_BUFSIZE] = {0};
+    char hex[2 * MAX_UID + 1] = {0};
+    char* uid = NULL;
+    if (ts3Functions.getServerVariableAsString(schid, VIRTUALSERVER_UNIQUE_IDENTIFIER, &uid) != ERROR_ok || !uid) return 0;
+    if (strlen(uid) <= MAX_UID)
+        for (int i = 0; uid[i]; ++i) snprintf(hex + 2 * i, 3, "%02x", (unsigned char)uid[i]);
+    ts3Functions.freeMemory(uid);
+    if (!hex[0]) return 0;
+    ts3Functions.getConfigPath(cfgDir, PATH_BUFSIZE);
+    snprintf(out, outsz, "%s/groupfinder_alarm_%s.cfg", cfgDir, hex);
+    return 1;
+}
+
+/* Up to 1.4.3, and for servers without an ID: "<configPath>/<serverName>_alarm.cfg" (serverName sanitized) */
 static void sanitize_filename(char* s) {
     /* replace characters that are illegal/problematic on Windows and most filesystems */
     for (char* p = s; *p; ++p) {
@@ -324,15 +434,41 @@ static FILE* utf8_fopen(const char* path, const wchar_t* mode) {
     return _wfopen(wide, mode);
 }
 
-static void alarm_read_file(uint64 schid, GfAlarmConfig* cfg) {
-    char path[PATH_BUFSIZE] = {0};
+/* Does the UTF-8 path name an existing file? (narrow fopen would read it in the ANSI code page) */
+static int utf8_file_exists(const char* path) {
+    wchar_t wide[PATH_BUFSIZE];
+    DWORD attr;
+    if (!path || !path[0] || !MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, PATH_BUFSIZE)) return 0;
+    attr = GetFileAttributesW(wide);
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int alarm_write(const char* path, const GfAlarmConfig* cfg) {
+    FILE* f = utf8_fopen(path, L"w");
+    int ok;
+    if (!f) return 0;
+    ok = fprintf(f, "enabled=%d\nquery=%s\nsound=%s\nmatch=%s\n", cfg->enabled ? 1 : 0, cfg->query, cfg->sound,
+                 cfg->any ? "any" : "all") >= 0;
+    return fclose(f) == 0 && ok;
+}
+
+/* The file with schid's alarm. Returns 1 if there is none under the unique ID, so it is the one of an older version. */
+static int alarm_find_file(uint64 schid, char* out, size_t outsz) {
+    if (make_cfg_path_for_id(schid, out, outsz) && utf8_file_exists(out)) return 0;
+    make_cfg_path_for_server(schid, out, outsz);
+    return 1;
+}
+
+/* Returns 0 if there is a file, but it cannot be read right now, e.g. because another program has it open. */
+static int alarm_read_file(uint64 schid, GfAlarmConfig* cfg) {
+    char path[PATH_BUFSIZE] = {0}, newPath[PATH_BUFSIZE] = {0};
     char line[PATH_BUFSIZE + 32];
-    FILE* f;
+    int old = alarm_find_file(schid, path, sizeof(path)), failed;
+    FILE* f = utf8_fopen(path, L"r");
     memset(cfg, 0, sizeof(*cfg));
-    make_cfg_path_for_server(schid, path, sizeof(path));
-    f = utf8_fopen(path, L"r");
-    if (!f) f = fopen(path, "r"); /* where versions before 1.4.2 saved non-ASCII names */
-    if (!f) return;
+    if (!f && utf8_file_exists(path)) return 0;
+    if (!f && old) f = fopen(path, "r"); /* where versions before 1.4.2 saved non-ASCII names */
+    if (!f) return GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES;
     while (fgets(line, sizeof(line), f)) {
         if (!strncmp(line, "enabled=", 8)) {
             int v = 0; sscanf(line + 8, "%d", &v); cfg->enabled = v ? 1 : 0;
@@ -340,9 +476,16 @@ static void alarm_read_file(uint64 schid, GfAlarmConfig* cfg) {
             copy_cfg_value(line + 6, cfg->query, sizeof(cfg->query));
         } else if (!strncmp(line, "sound=", 6)) {
             copy_cfg_value(line + 6, cfg->sound, sizeof(cfg->sound));
+        } else if (!strncmp(line, "match=", 6)) { /* not in files up to 1.4.3: all groups are required */
+            cfg->any = !strncmp(line + 6, "any", 3);
         }
     }
+    failed = ferror(f);
     fclose(f);
+    if (failed) { memset(cfg, 0, sizeof(*cfg)); return 0; }
+    /* Taken over from an older version. The old file stays for people who go back; if this fails, it is read again. */
+    if (old && make_cfg_path_for_id(schid, newPath, sizeof(newPath))) alarm_write(newPath, cfg);
+    return 1;
 }
 
 /* Print to schid's tab (or the current tab when schid is 0). */
@@ -353,115 +496,249 @@ static void print_to(uint64 schid, const char* msg) {
 
 static void alarm_write_file(uint64 schid, const GfAlarmConfig* cfg) {
     char path[PATH_BUFSIZE] = {0};
-    FILE* f;
-    int ok = 0;
-    make_cfg_path_for_server(schid, path, sizeof(path));
-    f = utf8_fopen(path, L"w");
-    if (f) {
-        ok = fprintf(f, "enabled=%d\nquery=%s\nsound=%s\n", cfg->enabled ? 1 : 0, cfg->query, cfg->sound) >= 0;
-        if (fclose(f) != 0) ok = 0;
-    }
-    if (!ok) {
+    if (!make_cfg_path_for_id(schid, path, sizeof(path))) make_cfg_path_for_server(schid, path, sizeof(path));
+    if (!alarm_write(path, cfg)) {
         char msg[PATH_BUFSIZE + 96];
         snprintf(msg, sizeof(msg), "[Alarm] Could not save the settings, they will be lost when you disconnect. File: %s", path);
         print_to(schid, msg);
     }
 }
 
-/* Store cfg for schid in memory (taking a free slot, or the oldest one if all are used). Caller holds the lock. */
-static void alarm_store_locked(uint64 schid, const GfAlarmConfig* cfg) {
-    int free_slot = -1;
-    for (int i = 0; i < MAX_ALARM_SLOTS; ++i) {
-        if (g_alarms[i].schid == schid) { g_alarms[i].cfg = *cfg; return; }
-        if (g_alarms[i].schid == 0 && free_slot < 0) free_slot = i;
-    }
-    if (free_slot < 0) free_slot = 0;
-    g_alarms[free_slot].schid = schid;
-    g_alarms[free_slot].cfg   = *cfg;
+/* For a user who connects or gives a command: why there is no alarm. */
+static void alarm_print_unread(uint64 schid) {
+    char path[PATH_BUFSIZE] = {0}, msg[PATH_BUFSIZE + 224];
+    alarm_find_file(schid, path, sizeof(path));
+    snprintf(msg, sizeof(msg), "[Alarm] The settings could not be read, another program may be using the file. "
+             "The alarm is off until they can be read, and nothing is saved before that. File: %s", path);
+    print_to(schid, msg);
 }
 
-/* (Re)load schid's alarm from its file into memory. */
-static void alarm_load_for_server(uint64 schid) {
+/* Store cfg for schid in memory (taking a free slot, or the first one if all are used). Caller holds the lock.
+ * Returns whether schid's settings were unread before. */
+static int alarm_store_locked(uint64 schid, const GfAlarmConfig* cfg, int unread) {
+    int slot = -1, before;
+    for (int i = 0; i < MAX_SERVERS; ++i) {
+        if (g_alarms[i].schid == schid) { slot = i; break; }
+        if (g_alarms[i].schid == 0 && slot < 0) slot = i;
+    }
+    if (slot < 0) slot = 0;
+    before = g_alarms[slot].schid == schid && g_alarms[slot].unread;
+    g_alarms[slot].schid  = schid;
+    g_alarms[slot].cfg    = *cfg;
+    g_alarms[slot].told   = 0;
+    g_alarms[slot].unread = unread;
+    return before;
+}
+
+/* (Re)load schid's alarm from its file into memory. Returns 0 if the file cannot be read right now. */
+static int alarm_load_for_server(uint64 schid) {
     GfAlarmConfig cfg;
-    alarm_read_file(schid, &cfg);
+    int read = alarm_read_file(schid, &cfg), before;
     AcquireSRWLockExclusive(&g_alarm_lock);
-    alarm_store_locked(schid, &cfg);
+    before = alarm_store_locked(schid, &cfg, !read);
     ReleaseSRWLockExclusive(&g_alarm_lock);
+    if (read && before) print_to(schid, "[Alarm] The settings have been read now.");
+    return read;
 }
 
 static void alarm_forget_server(uint64 schid) {
     AcquireSRWLockExclusive(&g_alarm_lock);
-    for (int i = 0; i < MAX_ALARM_SLOTS; ++i)
+    for (int i = 0; i < MAX_SERVERS; ++i)
         if (g_alarms[i].schid == schid) g_alarms[i].schid = 0;
     ReleaseSRWLockExclusive(&g_alarm_lock);
 }
 
-/* Copy of schid's alarm; loads it from disk the first time a tab is asked for. */
-static void alarm_get(uint64 schid, GfAlarmConfig* out) {
+/* Copy of schid's alarm; loads it from disk the first time a tab is asked for, and again after the file could not be
+ * read. Returns 0 if it still cannot be read: out is empty then and must not be saved. */
+static int alarm_get(uint64 schid, GfAlarmConfig* out) {
     int found = 0;
     AcquireSRWLockShared(&g_alarm_lock);
-    for (int i = 0; i < MAX_ALARM_SLOTS; ++i)
-        if (g_alarms[i].schid == schid) { *out = g_alarms[i].cfg; found = 1; break; }
+    for (int i = 0; i < MAX_SERVERS; ++i)
+        if (g_alarms[i].schid == schid && !g_alarms[i].unread) { *out = g_alarms[i].cfg; found = 1; break; }
     ReleaseSRWLockShared(&g_alarm_lock);
     if (!found) {
-        alarm_load_for_server(schid);
+        found = alarm_load_for_server(schid);
         AcquireSRWLockShared(&g_alarm_lock);
         memset(out, 0, sizeof(*out));
-        for (int i = 0; i < MAX_ALARM_SLOTS; ++i)
+        for (int i = 0; i < MAX_SERVERS; ++i)
             if (g_alarms[i].schid == schid) { *out = g_alarms[i].cfg; break; }
         ReleaseSRWLockShared(&g_alarm_lock);
     }
+    return found;
 }
 
-/* Replace schid's alarm and save it to that server's file. */
+/* Replace schid's alarm, which alarm_get() has read, and save it to that server's file. Other tabs on the same server
+ * share the file, so they get the alarm as well. */
 static void alarm_put(uint64 schid, const GfAlarmConfig* cfg) {
+    uint64 tabs[MAX_SERVERS];
+    char path[PATH_BUFSIZE] = {0}, other[PATH_BUFSIZE] = {0};
+    int has_id = make_cfg_path_for_id(schid, path, sizeof(path));
+    AcquireSRWLockShared(&g_alarm_lock);
+    for (int i = 0; i < MAX_SERVERS; ++i) tabs[i] = g_alarms[i].schid;
+    ReleaseSRWLockShared(&g_alarm_lock);
+    for (int i = 0; i < MAX_SERVERS; ++i)
+        if (tabs[i] && (!has_id || !make_cfg_path_for_id(tabs[i], other, sizeof(other)) || strcmp(path, other) != 0)) tabs[i] = 0;
     AcquireSRWLockExclusive(&g_alarm_lock);
-    alarm_store_locked(schid, cfg);
+    alarm_store_locked(schid, cfg, 0);
+    for (int i = 0; i < MAX_SERVERS; ++i)
+        if (tabs[i] && g_alarms[i].schid == tabs[i]) { g_alarms[i].cfg = *cfg; g_alarms[i].told = g_alarms[i].unread = 0; }
     ReleaseSRWLockExclusive(&g_alarm_lock);
     alarm_write_file(schid, cfg);
 }
 
-static void alarm_print_status(uint64 schid) {
-    GfAlarmConfig cfg;
-    char buf[PATH_BUFSIZE + 700];
-    alarm_get(schid, &cfg);
-    snprintf(buf, sizeof(buf), "[Alarm] %s  query: %s%s%s",
-             cfg.enabled ? "ENABLED" : "DISABLED",
-             cfg.query[0] ? cfg.query : "<not set>",
-             cfg.sound[0] ? "  sound: " : "", cfg.sound);
-    print_to(schid, buf);
+/* What was the user already told about schid's current alarm (TOLD_*)? He knows `now` from here on. */
+static int alarm_told(uint64 schid, int now) {
+    int before = 0;
+    AcquireSRWLockExclusive(&g_alarm_lock);
+    for (int i = 0; i < MAX_SERVERS; ++i)
+        if (g_alarms[i].schid == schid) { before = g_alarms[i].told; g_alarms[i].told |= now; break; }
+    ReleaseSRWLockExclusive(&g_alarm_lock);
+    return before;
 }
 
-static void alarm_toggle(uint64 schid) {
+/* Is the group list missing, and does the alarm need it to look up a name? IDs work without it. */
+static int alarm_needs_list(uint64 schid, const GfAlarmConfig* cfg) {
+    if (ready_cache(schid)) return 0;
+    char** toks = NULL; char* quoted = NULL; int tokc = split_quoted_args(cfg->query, &toks, &quoted);
+    int needs = 0; uint64 id = 0;
+    for (int i = 0; i < tokc && !needs; ++i) needs = !token_is_id(schid, toks[i], quoted[i], &id);
+    free_args(toks, quoted, tokc);
+    return needs;
+}
+
+static const char* list_problem_text(int problem) { return problem == GF_LIST_REFUSED ? GF_LIST_REFUSED_TEXT : GF_LIST_LATE_TEXT; }
+
+/* Say that the alarm cannot work because the server does not send its group list, once that is known. */
+static void alarm_print_no_list(uint64 schid, const GfAlarmConfig* cfg) {
+    char msg[256];
+    int problem = list_problem(schid);
+    if (!problem || !alarm_needs_list(schid, cfg)) return;
+    snprintf(msg, sizeof(msg), "[Alarm] %s An alarm by group name cannot sound now, group IDs work: /findgroup alarm set 62", list_problem_text(problem));
+    print_to(schid, msg);
+    alarm_told(schid, TOLD_NO_LIST);
+}
+
+/* Name the alarm's groups that schid does not have (renamed, deleted or mistyped): the alarm waits for them in vain.
+ * Needs the group list; its arrival starts this check again. */
+static void alarm_print_missing(uint64 schid, const GfAlarmConfig* cfg) {
+    const GroupCache* c = ready_cache(schid);
+    if (!c) {
+        alarm_print_no_list(schid, cfg);
+        request_groups(schid);
+        return;
+    }
+    if (c->count == 0 || c->count >= MAX_GROUPS) return; /* no real list, or cut off: the groups may exist */
+
+    char** toks = NULL; char* quoted = NULL; int tokc = split_quoted_args(cfg->query, &toks, &quoted);
+    char* missing = (char*)calloc((size_t)tokc + 1, 1);
+    int n = 0;
+    for (int i = 0; missing && i < tokc; ++i) {
+        GroupSet gs;
+        missing[i] = build_groupsets_from_tokens(schid, &toks[i], &quoted[i], 1, 0, &gs, 1) != 1 ||
+                     !resolve_group_name_by_id(schid, gs.ids[0]); /* an ID is taken as it is */
+        n += missing[i];
+    }
+    for (int i = 0; n && i < tokc; ++i) {
+        char msg[480]; uint64 id = 0;
+        if (!missing[i]) continue;
+        const char* q = !quoted[i] && token_is_id(schid, toks[i], 0, &id) ? "" : "\"";
+        snprintf(msg, sizeof(msg), "[Alarm] Group %s%s%s%s does not exist on this server%s", *q ? "" : "ID ", q, toks[i], q,
+                 cfg->any && n < tokc ? " and is ignored." : ", so the alarm cannot sound. Choose the groups again in Find Users by Group > Connect alarm settings.");
+        print_to(schid, msg);
+    }
+    if (n) alarm_told(schid, TOLD_MISSING);
+    free(missing);
+    free_args(toks, quoted, tokc);
+}
+
+static const char* kNoCriteria = "[Alarm] No groups chosen yet. Use Plugins > Group Finder Plugin > Find Users by Group, or /findgroup alarm set <groups...>.";
+
+static void alarm_print_settings(uint64 schid, const GfAlarmConfig* cfg) {
+    char buf[PATH_BUFSIZE + 700];
+    snprintf(buf, sizeof(buf), "[Alarm] %s  query: %s%s  sound: %s",
+             cfg->enabled ? "ENABLED" : "DISABLED",
+             cfg->query[0] ? cfg->query : "<not set>",
+             !cfg->query[0] ? "" : cfg->any ? "  match: any group" : "  match: all groups",
+             cfg->sound[0] ? cfg->sound : "default");
+    print_to(schid, buf);
+    if (cfg->enabled && !cfg->query[0]) print_to(schid, kNoCriteria);
+}
+
+static void alarm_print_status(uint64 schid) {
     GfAlarmConfig cfg;
     alarm_get(schid, &cfg);
-    cfg.enabled = !cfg.enabled;
+    alarm_print_settings(schid, &cfg);
+    alarm_print_missing(schid, &cfg);
+}
+
+static int is_connected(uint64 schid) {
+    int status = STATUS_DISCONNECTED;
+    return ts3Functions.getConnectionStatus(schid, &status) == ERROR_ok && status == STATUS_CONNECTION_ESTABLISHED;
+}
+
+/* The request for schid's group list has ended without a list, or, with problem 0, well. `code` is the return code of the
+ * answer, NULL if there was none. Returns 1 if that request was ours. */
+static int groups_failed(uint64 schid, const char* code, int problem) {
+    GfAlarmConfig cfg;
+    AcquireSRWLockExclusive(&g_request_lock);
+    ListRequest* r = list_request_locked(schid);
+    int ours   = r && (!code || strcmp(r->code, code) == 0);
+    int failed = ours && problem && r->waiting;
+    if (failed) { r->waiting = 0; r->problem = problem; }
+    ReleaseSRWLockExclusive(&g_request_lock);
+    if (!failed) return ours;
+    gf_query_on_groups_failed(schid, problem);
+    if (is_connected(schid)) {
+        alarm_get(schid, &cfg);
+        if (cfg.enabled && !(alarm_told(schid, 0) & TOLD_NO_LIST)) alarm_print_no_list(schid, &cfg);
+    }
+    return 1;
+}
+
+/* Alarms belong to a server, so a tab without a connection has none. Prints that and returns 0. */
+static int alarm_connected(uint64 schid) {
+    if (is_connected(schid)) return 1;
+    ts3Functions.printMessageToCurrentTab("[Alarm] This tab is not connected. Every server has its own alarm, so connect first.");
+    return 0;
+}
+
+static void alarm_switch(uint64 schid, int on) {
+    GfAlarmConfig cfg;
+    alarm_get(schid, &cfg);
+    if (on && !cfg.query[0]) { print_to(schid, kNoCriteria); return; } /* it could never sound */
+    cfg.enabled = on;
     alarm_put(schid, &cfg);
     alarm_print_status(schid);
 }
 
-/* Does the UTF-8 path name an existing file? (narrow fopen would read it in the ANSI code page) */
-static int utf8_file_exists(const char* path) {
-    wchar_t wide[PATH_BUFSIZE];
-    DWORD attr;
-    if (!path || !path[0] || !MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, PATH_BUFSIZE)) return 0;
-    attr = GetFileAttributesW(wide);
-    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+static void alarm_toggle(uint64 schid) {
+    GfAlarmConfig cfg;
+    if (!alarm_connected(schid)) return;
+    if (!alarm_get(schid, &cfg)) { alarm_print_unread(schid); return; }
+    alarm_switch(schid, !cfg.enabled);
 }
 
-/* Plays `sound` (UTF-8; the plugin's default.wav when empty) on schid. Returns 0 if the file is missing. */
+/* Plays `sound` (UTF-8; the plugin's default.wav when empty) on schid. Returns 0 if the file is missing and -1 if
+ * TS3 cannot play it. */
 static int alarm_play(uint64 schid, const char* sound) {
     const char* path = (sound && sound[0]) ? sound : g_default_wav;
     if (!utf8_file_exists(path)) return 0;
-    ts3Functions.playWaveFile(schid, path);
-    return 1;
+    return ts3Functions.playWaveFile(schid, path) == ERROR_ok ? 1 : -1;
 }
 
 /* ---- C API for the Qt alarm window (src/gf_alarm.h) ---- */
-void gf_alarm_get(uint64 schid, GfAlarmConfig* out) { alarm_get(schid, out); }
-void gf_alarm_set(uint64 schid, const GfAlarmConfig* cfg) { alarm_put(schid, cfg); alarm_print_status(schid); }
+int  gf_alarm_get(uint64 schid, GfAlarmConfig* out) { return alarm_get(schid, out); }
+/* Without the check for missing groups: with the group list the window saves only groups that exist. Without it the
+ * alarm keeps its groups, and one by name cannot sound. */
+void gf_alarm_set(uint64 schid, const GfAlarmConfig* cfg) {
+    alarm_put(schid, cfg);
+    alarm_print_settings(schid, cfg);
+    if (cfg->enabled) alarm_print_no_list(schid, cfg);
+}
 int  gf_alarm_play(uint64 schid, const char* soundPath) { return alarm_play(schid, soundPath); }
 const char* gf_alarm_default_sound(void) { return g_default_wav; }
+void gf_groups_request(uint64 schid) { request_groups(schid); }
+void gf_groups_late(uint64 schid) { groups_failed(schid, NULL, GF_LIST_LATE); }
 
 /* ------------------------------ Plugin entry points ------------------------------ */
 
@@ -522,10 +799,20 @@ void ts3plugin_configure(void* handle, void* qParentWidget) {
     gf_meetings_open_scheduler();
 }
 
-/* Errors for requests made with our return codes (meeting moves) are reported by the scheduler. */
+/* Errors for requests made with our return codes (meeting moves, moves from Find Users, group lists) are reported by
+ * the part that made the request. */
 int ts3plugin_onServerErrorEvent(uint64 schid, const char* errorMessage, unsigned int error, const char* returnCode, const char* extraMessage) {
     (void)extraMessage;
-    return gf_meetings_on_server_error(schid, errorMessage, error, returnCode);
+    if (!returnCode || !returnCode[0]) return 0;
+    return gf_meetings_on_server_error(schid, errorMessage, error, returnCode) ||
+           gf_query_on_server_error(schid, errorMessage, error, returnCode) ||
+           groups_failed(schid, returnCode, error == ERROR_ok ? 0 : error == ERROR_permissions_client_insufficient ? GF_LIST_REFUSED : GF_LIST_LATE);
+}
+
+/* TS3 reports a missing right here instead. */
+int ts3plugin_onServerPermissionErrorEvent(uint64 schid, const char* errorMessage, unsigned int error, const char* returnCode, unsigned int failedPermissionID) {
+    (void)failedPermissionID;
+    return ts3plugin_onServerErrorEvent(schid, errorMessage, error, returnCode, "");
 }
 
 /* Bindable in TS3: Options -> Hotkeys -> Add -> Plugins -> Group Finder Plugin. */
@@ -560,11 +847,16 @@ void ts3plugin_onHotkeyEvent(const char* keyword) {
         alarm_toggle(schid);
     } else if (strcmp(keyword, "gf_find_alarm") == 0) {
         GfAlarmConfig cfg;
-        alarm_get(schid, &cfg);
-        if (!cfg.query[0])
-            print_to(schid, "[Alarm] No criteria set. Use Plugins > Find Users by Group > Set as connect alarm, or /findgroup alarm set <groups...>.");
-        else
-            ts3plugin_processCommand(schid, cfg.query); /* same output as typing /findgroup <criteria> */
+        if (!alarm_connected(schid)) return;
+        if (!alarm_get(schid, &cfg)) {
+            alarm_print_unread(schid);
+        } else if (!cfg.query[0]) {
+            print_to(schid, kNoCriteria);
+        } else { /* same output as typing /findgroup any|all <criteria>; the word also keeps a group "any" a group */
+            char cmd[GF_ALARM_QUERY_SIZE + 4];
+            snprintf(cmd, sizeof(cmd), "%s %s", cfg.any ? "any" : "all", cfg.query);
+            ts3plugin_processCommand(schid, cmd);
+        }
     }
 }
 
@@ -625,7 +917,7 @@ void ts3plugin_registerPluginID(const char* id) {
                 int status = STATUS_DISCONNECTED;
                 if (ts3Functions.getConnectionStatus(ids[i], &status) != ERROR_ok || status != STATUS_CONNECTION_ESTABLISHED) continue;
                 request_groups(ids[i]);
-                alarm_load_for_server(ids[i]);
+                if (!alarm_load_for_server(ids[i])) alarm_print_unread(ids[i]);
             }
             ts3Functions.freeMemory(ids);
         }
@@ -637,33 +929,39 @@ const char* ts3plugin_commandKeyword() { return "findgroup"; }
 
 /* Load per-server state when connection becomes ready */
 void ts3plugin_onConnectStatusChangeEvent(uint64 schid, int newStatus, unsigned int errorNumber) {
-    (void)errorNumber;
-    gf_meetings_on_connect_status(schid, newStatus);
+    gf_meetings_on_connect_status(schid, newStatus, errorNumber);
+    if (newStatus == STATUS_DISCONNECTED || newStatus == STATUS_CONNECTION_ESTABLISHED) list_request_forget(schid);
     gf_query_on_connect_status(schid, newStatus);
-    if (newStatus == STATUS_DISCONNECTED) { alarm_forget_server(schid); cache_forget(schid); }
+    if (newStatus == STATUS_DISCONNECTED) alarm_forget_server(schid);
+    /* The tab may go to another server. Forget the list now: the new one can come before the connection is complete. */
+    if (newStatus == STATUS_DISCONNECTED || newStatus == STATUS_CONNECTING) cache_forget(schid);
     if (newStatus == STATUS_CONNECTION_ESTABLISHED) {
-        cache_reset(schid);
-        ts3Functions.requestServerGroupList(schid, NULL);
-
-        /* Load this server's alarm (<server name>_alarm.cfg) */
-        alarm_load_for_server(schid);
+        /* Load this server's alarm */
         GfAlarmConfig cfg;
-        alarm_get(schid, &cfg);
-        if (cfg.query[0]) alarm_print_status(schid);
+        if (!alarm_load_for_server(schid)) alarm_print_unread(schid);
+        else if (alarm_get(schid, &cfg) && cfg.query[0]) alarm_print_status(schid);
+        request_groups(schid); /* after the status, which the answer may add something to */
     }
 }
 
-/* Fill cache as TS3 streams the groups */
+/* Fill cache as TS3 streams the groups. Templates (type 0) are left out: nobody can be a member of one, but they have
+ * the names of the default groups, so a renamed default group would still seem to exist. */
 void ts3plugin_onServerGroupListEvent(uint64 schid, uint64 serverGroupID, const char* name, int type, int iconID, int saveDB) {
-    (void)type; (void)iconID; (void)saveDB;
+    (void)iconID; (void)saveDB;
+    if (type == 0) return;
     cache_add(schid, serverGroupID, name ? name : "");
     gf_query_on_group(schid, serverGroupID, name);
 }
 
 /* Mark cache ready */
 void ts3plugin_onServerGroupListFinishedEvent(uint64 schid) {
-    GroupCache* c = cache_for(schid);
-    if (c) c->ready = 1;
+    cache_finish(schid);
+    list_request_done(schid);
+    if (is_connected(schid)) { /* a list can come earlier, but the alarm is loaded, and the list requested, on connect */
+        GfAlarmConfig cfg;
+        alarm_get(schid, &cfg);
+        if (cfg.enabled && !(alarm_told(schid, 0) & TOLD_MISSING)) alarm_print_missing(schid, &cfg);
+    }
     gf_query_on_groups_done(schid);
 }
 
@@ -729,14 +1027,14 @@ void ts3plugin_onClientMoveEvent(uint64 schid, anyID clid, uint64 oldChannelID, 
     char** toks = NULL; char* quoted = NULL; int tokc = split_quoted_args(cfg.query, &toks, &quoted);
     if (tokc <= 0) { free_args(toks, quoted, tokc); return; }
 
-    GroupSet sets[32]; int sN = build_groupsets_from_tokens(schid, toks, quoted, tokc, sets, 32);
+    GroupSet sets[MAX_SETS]; int sN = build_groupsets_from_tokens(schid, toks, quoted, tokc, cfg.any, sets, MAX_SETS);
     free_args(toks, quoted, tokc);
-    if (sN == -1 && !cache_for(schid)) request_groups(schid); /* never requested: ready for the next join */
+    if (alarm_needs_list(schid, &cfg) && list_problem(schid) != GF_LIST_REFUSED) request_groups(schid); /* ready for the next join */
     if (sN < 0) return;
 
     char* sgroups = NULL;
     if (ts3Functions.getClientVariableAsString(schid, clid, CLIENT_SERVERGROUPS, &sgroups) != ERROR_ok || !sgroups) return;
-    int hit = client_matches_sets(sgroups, sets, sN);
+    int hit = client_matches_sets(sgroups, sets, sN, cfg.any);
     ts3Functions.freeMemory(sgroups);
     if (!hit) return;
 
@@ -758,28 +1056,36 @@ void ts3plugin_onClientMoveEvent(uint64 schid, anyID clid, uint64 oldChannelID, 
         if (nick) ts3Functions.freeMemory(nick);
     }
 
-    if (!alarm_play(schid, cfg.sound)) {
-        char msg[PATH_BUFSIZE + 64];
-        snprintf(msg, sizeof(msg), "[Alarm] WAV not found: %s", cfg.sound[0] ? cfg.sound : g_default_wav);
+    int played = alarm_play(schid, cfg.sound);
+    if (played <= 0) {
+        char msg[PATH_BUFSIZE + 96];
+        int replaced = cfg.sound[0] && alarm_play(schid, NULL) > 0;
+        snprintf(msg, sizeof(msg), "[Alarm] %s: %s%s", played ? "TeamSpeak cannot play" : "WAV not found",
+                 cfg.sound[0] ? cfg.sound : g_default_wav, replaced ? "  Played the default sound instead." : "");
         print_to(schid, msg);
     }
 }
 
 /* ------------------------------ Command implementation ------------------------------ */
-/* /findgroup <group_id_or_name> [...]  |  /findgroup alarm on|off|status|set <tokens...>|clear */
+/* /findgroup [any|all] <group_id_or_name> [...]  |  /findgroup alarm on|off|status|set [any|all] <tokens...>|clear */
 int ts3plugin_processCommand(uint64 schid, const char* command) {
     static const char* kUsage =
-        "Usage: /findgroup <group_id_or_name> [<group_id_or_name> ...]\n"
-        "       /findgroup alarm on|off|status|set <criteria tokens...>|clear\n"
-        "Notes:\n"
-        "  • Names may be quoted, matching is case-insensitive for names.\n"
-        "  • A number is a group ID. Put it in quotes if it is the name of a group.\n"
-        "  • Multiple tokens are ANDed; IDs within a token are ORed (for name matches).\n"
-        "Examples:\n"
+        "Usage: /findgroup <group> [<group> ...]\n"
+        "Lists who is online in all of the groups. With the word any in front, one of them is enough.\n"
         "  /findgroup 62\n"
-        "  /findgroup \"Head Administrator\" \"Rust\"\n"
-        "  /findgroup alarm set 62 13\n"
-        "  /findgroup alarm set \"Head Administrator\" Guest\n";
+        "  /findgroup \"Head Administrator\" Rust\n"
+        "  /findgroup any Admin Moderator\n"
+        "How to write a group:\n"
+        "  • Its name must be complete, upper and lower case do not matter.\n"
+        "  • Names with spaces need quotes, and so does a group that is called any, all, alarm or help.\n"
+        "  • A number is a group ID. Put it in quotes if it is the name of a group.\n"
+        "Connect alarm of this server, a sound when such a user connects:\n"
+        "  /findgroup alarm set \"Head Administrator\" Rust  sets the groups and switches the alarm on\n"
+        "  /findgroup alarm set any Admin Moderator  the same, for any of them\n"
+        "  /findgroup alarm clear  removes the groups and switches the alarm off\n"
+        "  /findgroup alarm on, /findgroup alarm off  switches it, the groups stay\n"
+        "  /findgroup alarm status  shows the groups and the sound\n"
+        "Windows: Plugins > Group Finder Plugin > Find Users by Group (search and alarm) or Meeting Scheduler\n";
 
     char** argv = NULL; char* quoted = NULL;
     int argc = split_quoted_args(command, &argv, &quoted);
@@ -789,20 +1095,37 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
     }
 
     /* Handle alarm subcommand (settings of this server tab) */
-    if (icmp(argv[0], "alarm") == 0) {
+    if (!quoted[0] && icmp(argv[0], "alarm") == 0) {
         GfAlarmConfig cfg;
-        alarm_get(schid, &cfg);
-        if (argc >= 2 && icmp(argv[1], "on") == 0)  { cfg.enabled = 1; alarm_put(schid, &cfg); alarm_print_status(schid); goto done; }
-        if (argc >= 2 && icmp(argv[1], "off") == 0) { cfg.enabled = 0; alarm_put(schid, &cfg); alarm_print_status(schid); goto done; }
+        if (!alarm_connected(schid)) goto done;
+        if (!alarm_get(schid, &cfg) && argc >= 2) { alarm_print_unread(schid); goto done; } /* it would replace what is in the file */
+        if (argc >= 2 && icmp(argv[1], "on") == 0)  { alarm_switch(schid, 1); goto done; }
+        if (argc >= 2 && icmp(argv[1], "off") == 0) { alarm_switch(schid, 0); goto done; }
         if (argc >= 2 && icmp(argv[1], "status") == 0){ alarm_print_status(schid); goto done; }
-        if (argc >= 2 && icmp(argv[1], "clear") == 0) { cfg.query[0] = '\0'; alarm_put(schid, &cfg); alarm_print_status(schid); goto done; }
+        if (argc >= 2 && icmp(argv[1], "clear") == 0) {
+            cfg.query[0] = '\0'; cfg.enabled = 0;
+            alarm_put(schid, &cfg);
+            print_to(schid, "[Alarm] Groups removed, the alarm is off.");
+            alarm_print_status(schid);
+            goto done;
+        }
         if (argc >= 3 && icmp(argv[1], "set") == 0) {
-            cfg.query[0] = '\0';
-            for (int i=2; i<argc; ++i) {
+            int first = 2;
+            cfg.any = 0;
+            if (token_is_mode(argv[2], quoted[2], &cfg.any)) ++first;
+            if (first == argc) {
+                print_to(schid, "[Alarm] No groups given, nothing changed. A group that is called any or all needs quotes.");
+                goto done;
+            }
+            cfg.query[0] = '\0'; cfg.enabled = 1;
+            for (int i=first; i<argc; ++i) {
                 const char* tok = argv[i]; if (!tok) continue;
                 int need_quote = quoted[i] || strchr(tok, ' ') != NULL;
                 size_t cur = strlen(cfg.query);
-                if (cur + strlen(tok) + 4 >= sizeof(cfg.query)) break;
+                if (cur + strlen(tok) + 4 >= sizeof(cfg.query)) {
+                    print_to(schid, "[Alarm] Too many groups for one alarm, nothing changed.");
+                    goto done;
+                }
                 if (cur) strncat(cfg.query, " ", sizeof(cfg.query)-cur-1);
                 if (need_quote) {
                     strncat(cfg.query, "\"", sizeof(cfg.query)-strlen(cfg.query)-1);
@@ -813,6 +1136,7 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
                 }
             }
             alarm_put(schid, &cfg);
+            print_to(schid, "[Alarm] Groups set, the alarm is on.");
             alarm_print_status(schid);
             goto done;
         }
@@ -821,7 +1145,7 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
     }
 
     /* Explicit help */
-    if (argc == 1 && (
+    if (argc == 1 && !quoted[0] && (
             icmp(argv[0], "help") == 0 ||
             icmp(argv[0], "-h") == 0 ||
             icmp(argv[0], "--help") == 0 ||
@@ -831,9 +1155,19 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
         goto done;
     }
 
+    if (!is_connected(schid)) { /* before the group list, which cannot come */
+        ts3Functions.printMessageToCurrentTab("This tab is not connected, so nobody can be found here. Connect to a server first.");
+        goto done;
+    }
+
     /* Build per-token ID sets */
-    GroupSet sets[32]; int sN = 0;
-    for (int i = 0; i < argc && sN < 32; ++i) {
+    GroupSet sets[MAX_SETS]; int sN = 0, any = 0;
+    int first = token_is_mode(argv[0], quoted[0], &any);
+    if (argc - first > MAX_SETS) {
+        ts3Functions.printMessageToCurrentTab("Too many groups for one search.");
+        goto done;
+    }
+    for (int i = first; i < argc; ++i) {
         const char* tok = argv[i];
         if (!tok || !*tok) continue;
         GroupSet gs; memset(&gs, 0, sizeof(gs));
@@ -846,8 +1180,11 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
         } else {
             const GroupCache* gc = ready_cache(schid);
             if (!gc) {
-                request_groups(schid);
-                ts3Functions.printMessageToCurrentTab("Group list not ready yet. Try again in a moment.");
+                char msg[256] = "Group list not ready yet. Try again in a moment.";
+                int problem = list_problem(schid);
+                if (problem) snprintf(msg, sizeof(msg), "%s Group IDs work all the same: /findgroup 62", list_problem_text(problem));
+                ts3Functions.printMessageToCurrentTab(msg);
+                request_groups(schid); /* the user may have got the right in the meantime */
                 goto done;
             }
             int added_exact = 0;
@@ -856,13 +1193,14 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
                     gs.ids[gs.m++] = gc->items[k].id, added_exact = 1;
             if (!added_exact)
                 for (size_t k = 0; k < gc->count && gs.m < 16; ++k)
-                    if (icmp(gc->items[k].name, tok) == 0)
+                    if (gf_query_same_name(gc->items[k].name, tok))
                         gs.ids[gs.m++] = gc->items[k].id;
 
             if (gs.m == 0) {
                 char msg[256];
                 snprintf(msg, sizeof(msg), "No matching server-group(s) found for \"%s\".", tok);
                 ts3Functions.printMessageToCurrentTab(msg);
+                if (any) continue; /* the other groups still count */
                 goto done;
             }
             gs.name = tok;
@@ -888,7 +1226,7 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
         char* sgroups = NULL;
         if (ts3Functions.getClientVariableAsString(schid, clids[i], CLIENT_SERVERGROUPS, &sgroups) != ERROR_ok || !sgroups)
             continue;
-        if (client_matches_sets(sgroups, sets, sN)) ++hits;
+        if (client_matches_sets(sgroups, sets, sN, any)) ++hits;
         ts3Functions.freeMemory(sgroups);
     }
 
@@ -905,16 +1243,18 @@ int ts3plugin_processCommand(uint64 schid, const char* command) {
             strncat(namesBuf, piece, sizeof(namesBuf) - strlen(namesBuf) - 1);
         }
         char head[512];
-        snprintf(head, sizeof(head), "Found %llu user(s) in group%s %s:",
-                 (unsigned long long)hits, (sN > 1 ? "s" : ""), namesBuf[0] ? namesBuf : "(unknown)");
+        snprintf(head, sizeof(head), "Found %llu user(s) in %s %s:",
+                 (unsigned long long)hits, (sN < 2 ? "group" : any ? "any of the groups" : "all of the groups"),
+                 namesBuf[0] ? namesBuf : "(unknown)");
         ts3Functions.printMessageToCurrentTab(head);
+        if (!hits && gf_query_unsubscribed_channels(schid)) ts3Functions.printMessageToCurrentTab(GF_UNSUBSCRIBED_NOTE);
     }
 
     for (size_t i = 0; clids[i]; ++i) {
         char* sgroups = NULL;
         if (ts3Functions.getClientVariableAsString(schid, clids[i], CLIENT_SERVERGROUPS, &sgroups) != ERROR_ok || !sgroups)
             continue;
-        if (client_matches_sets(sgroups, sets, sN)) {
+        if (client_matches_sets(sgroups, sets, sN, any)) {
             char* uid  = NULL; 
             char* nick = NULL;
             if (ts3Functions.getClientVariableAsString(schid, clids[i], CLIENT_UNIQUE_IDENTIFIER, &uid)  == ERROR_ok &&

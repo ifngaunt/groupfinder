@@ -5,4 +5,6 @@ class QObject;
 QObject* createTestSchedule();
 QObject* createTestMeeting();
 QObject* createTestFiring();
+QObject* createTestRetry();
 QObject* createTestGroupQuery();
+QObject* createTestPackage();

@@ -34,12 +34,33 @@ QString channelDisplayName(const Meeting& m)
     return parts.isEmpty() ? QString::fromUtf8("#%1").arg(m.channelId) : parts.last();
 }
 
+QString suggestedName(const Meeting& m) { return QString::fromUtf8("Meeting in %1").arg(channelDisplayName(m)); }
+
+bool renewServer(Meeting& m, const QString& uid, const QString& name, const QString& host, quint16 port, const QString& password)
+{
+    if (uid.isEmpty() || uid != m.serverUid || name.isEmpty() || host.isEmpty())  // empty = TeamSpeak could not say
+        return false;
+    const QString pw = password.isEmpty() ? m.serverPassword : password;
+    if (name == m.serverName && host == m.host && port == m.port && pw == m.serverPassword)
+        return false;
+    m.serverName     = name;
+    m.host           = host;
+    m.port           = port;
+    m.serverPassword = pw;
+    return true;
+}
+
 MeetingStore::MeetingStore(QString iniPath) : m_path(std::move(iniPath)) {}
 
-QVector<Meeting> MeetingStore::load() const
+QVector<Meeting> MeetingStore::load(bool* ok) const
 {
     QVector<Meeting> out;
-    if (!QFile::exists(m_path))
+    // QSettings takes a file that it cannot open for an empty one, and remembers that. Our handle keeps it readable.
+    QFile file(m_path);
+    const bool readable = file.open(QIODevice::ReadOnly);
+    if (ok)
+        *ok = readable || !file.exists();
+    if (!readable)
         return out;
 
     QSettings ini(m_path, QSettings::IniFormat);
@@ -72,18 +93,21 @@ QVector<Meeting> MeetingStore::load() const
         s.repeat     = (r >= 0 && r <= 3) ? Repeat(r) : Repeat::Once;
         s.interval   = std::max(1, ini.value(QString::fromUtf8("interval"), 1).toInt());
         s.weekdays   = quint8(ini.value(QString::fromUtf8("weekdays"), 0).toUInt() & 0x7F);
+        const int on = ini.value(QString::fromUtf8("monthlyOn"), 0).toInt();
+        s.monthlyOn  = (on >= 0 && on <= 2) ? MonthlyOn(on) : MonthlyOn::Day;
 
         const int a   = ini.value(QString::fromUtf8("action"), 0).toInt();
         m.action      = a == 1 ? Action::WarnThenMove : Action::MoveAtStart;
         const int w   = ini.value(QString::fromUtf8("warnMinutes"), 2).toInt();
         m.warnMinutes = (w >= 1 && w <= 120) ? w : 2;
+        m.skippedUtc  = QDateTime::fromString(ini.value(QString::fromUtf8("skippedStart")).toString(), Qt::ISODate).toUTC();
         ini.endGroup();
         out << m;
     }
     return out;
 }
 
-void MeetingStore::save(const QVector<Meeting>& meetings) const
+bool MeetingStore::save(const QVector<Meeting>& meetings) const
 {
     QSettings ini(m_path, QSettings::IniFormat);
     ini.setIniCodec("UTF-8");
@@ -110,11 +134,15 @@ void MeetingStore::save(const QVector<Meeting>& meetings) const
         ini.setValue(QString::fromUtf8("repeat"), int(m.schedule.repeat));
         ini.setValue(QString::fromUtf8("interval"), m.schedule.interval);
         ini.setValue(QString::fromUtf8("weekdays"), uint(m.schedule.weekdays));
+        ini.setValue(QString::fromUtf8("monthlyOn"), int(m.schedule.monthlyOn));
         ini.setValue(QString::fromUtf8("action"), int(m.action));
         ini.setValue(QString::fromUtf8("warnMinutes"), m.warnMinutes);
+        if (m.skippedUtc.isValid())
+            ini.setValue(QString::fromUtf8("skippedStart"), m.skippedUtc.toString(Qt::ISODate));
         ini.endGroup();
     }
     ini.sync();
+    return ini.status() == QSettings::NoError;
 }
 
 } // namespace gf

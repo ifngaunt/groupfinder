@@ -51,9 +51,29 @@ void gf_query_on_groups_done(uint64 schid)
     post([schid](gf::QueryController* c) { c->onGroupsDone(schid); });
 }
 
+void gf_query_on_groups_requested(uint64 schid)
+{
+    post([schid](gf::QueryController* c) { c->onGroupsRequested(schid); });
+}
+
+void gf_query_on_groups_failed(uint64 schid, int problem)
+{
+    post([schid, problem](gf::QueryController* c) { c->onGroupsFailed(schid, problem); });
+}
+
 void gf_query_on_connect_status(uint64 schid, int newStatus)
 {
     post([schid, newStatus](gf::QueryController* c) { c->onConnectStatus(schid, newStatus); });
 }
+
+int gf_query_on_server_error(uint64 schid, const char* errorMessage, unsigned int error, const char* returnCode)
+{
+    gf::QueryController* c = g_query.load();
+    return c && c->onServerError(schid, QString::fromUtf8(errorMessage ? errorMessage : ""), error, QByteArray(returnCode)) ? 1 : 0;
+}
+
+int gf_query_same_name(const char* a, const char* b) { return gf::sameName(QString::fromUtf8(a), QString::fromUtf8(b)) ? 1 : 0; }
+
+int gf_query_unsubscribed_channels(uint64 schid) { return gf::ts3::hasUnsubscribedChannels(schid) ? 1 : 0; }
 
 } // extern "C"
